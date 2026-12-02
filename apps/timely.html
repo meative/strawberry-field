@@ -6946,6 +6946,19 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
     </div>
   </div>
 
+  <!-- SF-EXTUNPAID-20261202 : 早朝・延長の未会計（当日・前日）。0件のときはカードごと隠す -->
+  <div class="section-card" id="extUnpaidInternalCard" style="display:none; border-color:#B23E4C;">
+    <div class="section-header">
+      <div>
+        <div class="section-eyebrow">Unpaid</div>
+        <div class="section-title">早朝・延長の未会計</div>
+        <div class="section-title-en">Today &amp; Yesterday</div>
+      </div>
+      <div class="section-icon" style="color:#B23E4C;">◆</div>
+    </div>
+    <div id="extUnpaidInternal"></div>
+  </div>
+
   <!-- SF-EXTFEE19-20260911 : 予約ボードの早朝・延長予約からワンタップで会計待ちへ -->
   <div class="section-card">
     <div class="section-header">
@@ -7558,6 +7571,9 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
         <button class="report-nav-btn report-nav-today" onclick="setReportDateToday()">本日</button>
       </div>
       
+      <!-- SF-EXTUNPAID-20261202 : 早朝・延長の未会計（当日・前日）。日報の日付に関係なく出す。印刷には出さない -->
+      <style>@media print { #extUnpaidDaily { display: none !important; } }</style>
+      <div id="extUnpaidDaily" style="display:none; margin:0 0 14px; padding:12px 14px; border:1px solid #B23E4C; border-radius:4px; background:#FBF3F4;"></div>
       <div id="dailyReportBody" class="report-body"></div>
       
       <!-- アクションボタン -->
@@ -10143,6 +10159,7 @@ function tlRerender() {
     else if (s === 'reservation' && typeof renderReservationList === 'function') renderReservationList();
     else if (s === 'admin' && typeof renderAdminLists === 'function') renderAdminLists();
     else if (s === 'internal' && typeof renderInternalStudentList === 'function') renderInternalStudentList();
+    if (typeof sfExtUnpaidRender === 'function') sfExtUnpaidRender();   /* SF-EXTUNPAID-20261202 : visits が届いた・変わったら未会計も出し直す */
   } catch (e) { /* 描画失敗はデータ同期を止めない */ }
 }
 /* ============================================================
@@ -15556,7 +15573,119 @@ function sfBuildInternalVisit(o) {
 /* SF-EXTFEE19-20260911 : 内部生タブ上部の「予約ボードの予約一覧」。
    対象 = SF_MIRROR のうち affiliation==='youchisha' ∧ この園 ∧ 内部生タブで選択中の日付。
    延長（ext_pm）は全員、早朝（ext_am）は月極でない子だけ。予約時刻は表示のみで料金判定には使わない。 */
+/* ============================================================
+   SF-EXTUNPAID-20261202 : 早朝・延長の「未会計」一覧（当日・前日）。
+   自園生徒の早朝・延長料金は受付 visit の会計でしか立たない。ボードに予約があっても内部生タブで
+   受付しなければ visit が無く、会計していないことがどこにも出なかった（11/9 月寒・延長 19:30 お迎えの
+   ¥700 未計上）。料金が発生する予約のうち会計済み visit が無いものを出し、ボタンで受付→お会計へ進める。
+   - 料金が発生する：早朝＝月極でなく開始が 08:00 より前／延長＝月極でなく予約終了が SF_EXT19_CUTOFF 以降
+   - 当日分は料金が発生してから出す（早朝＝開始時刻以降／延長＝19:06 以降）
+   - 名簿に無い子（月極か不明）は料金ルールどおり「月極なし」として出す
+   - visits・共有予約・幼稚舎名簿のどれかが未着の間は何も出さない（月極の子や会計済みの子を誤って出さない）
+   - ここは読み取りだけ。書き込みは sfKinderTapIn（既存の1件書き）だけが行う
+   ============================================================ */
+const SF_EXTUNPAID_DAYS = 2;            // 当日と前日
+const SF_EXTUNPAID_AM_PAID_END = '08:00'; // 早朝の有料帯の終わり（ボードの isExtPaid と同じ）
+function sfExtUnpaidDates() {
+  const out = [];
+  for (let i = 0; i < SF_EXTUNPAID_DAYS; i++) {
+    const d = new Date(); d.setDate(d.getDate() - i);
+    out.push(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`);
+  }
+  return out;
+}
+function sfExtUnpaidVisitOf(r) {
+  const usageKey = (r.salon === 'ext_am') ? 'morning' : 'extension';
+  const nm = String(r.name || '').trim();
+  const vs = DATA.visits || [];
+  return vs.find(v => v && v.sfId === r.id)
+    || vs.find(v => v && !v.sfId && v.usageType === usageKey && v.visitDate === r.date && String(v.childName || '').trim() === nm)
+    || null;
+}
+function sfExtUnpaidRows() {
+  try {
+    if (!(TL_READY && TL_READY.visits) || !window.__sfSnapshotReceived) return [];
+    if (!(window.KINDER_ROSTER || []).length) return [];
+    const gid = branchToGardenId(DATA.settings.branch);
+    const dates = sfExtUnpaidDates(), today = dates[0];
+    const _n = new Date(), nowMin = _n.getHours() * 60 + _n.getMinutes();
+    const ok = (t) => /^\d{1,2}:\d{2}$/.test(String(t || ''));
+    const rows = [];
+    sfLoadShared().forEach(r => {
+      if (!r || r.affiliation !== 'youchisha' || r.gardenId !== gid || r.cancelled) return;
+      if (r.salon !== 'ext_am' && r.salon !== 'ext_pm') return;
+      if (dates.indexOf(r.date) === -1 || !ok(r.start) || !ok(r.end)) return;
+      const usageKey = (r.salon === 'ext_am') ? 'morning' : 'extension';
+      const mf = kinderMonthlyOf(r.name, usageKey);
+      if (mf === true) return;                                   // 月極は ¥0＝会計記録を作らないのが正
+      if (usageKey === 'morning') {
+        if (timeToMinutes(r.start) >= timeToMinutes(SF_EXTUNPAID_AM_PAID_END)) return;   // 8時以降は無料帯
+        if (r.date === today && nowMin < timeToMinutes(r.start)) return;
+      } else {
+        if (timeToMinutes(r.end) < timeToMinutes(SF_EXT19_CUTOFF)) return;               // 19:05 までは ¥0
+        if (r.date === today && nowMin < timeToMinutes(SF_EXT19_CUTOFF)) return;
+      }
+      const v = sfExtUnpaidVisitOf(r);
+      if (v && v.paymentStatus === 'paid') return;
+      rows.push({ id: r.id, name: String(r.name || '').trim(), date: r.date, start: r.start, end: r.end, usageKey,
+        known: (mf === false), state: v ? 'pending' : 'none', isToday: r.date === today });
+    });
+    rows.sort((a, b) => a.date === b.date ? (a.usageKey === b.usageKey ? a.start.localeCompare(b.start) : (a.usageKey === 'morning' ? -1 : 1)) : (a.date < b.date ? -1 : 1));
+    return rows;
+  } catch (e) { console.error('[SF-EXTUNPAID-20261202] rows failed', e); return []; }
+}
+function sfExtUnpaidHtml(rows) {
+  return rows.map(x => {
+    const md = Number(x.date.slice(5, 7)) + '/' + Number(x.date.slice(8, 10));
+    const zone = (x.usageKey === 'morning') ? '早朝' : '延長';
+    const fee = (getUsageType(x.usageKey).flatRate || 0).toLocaleString();
+    return `<div class="sf-extunpaid-row" data-sfid="${escapeHtml(x.id)}" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 0; border-bottom:1px solid var(--line);">` +
+      `<div style="font-size:13.5px;"><b>${escapeHtml(x.name)}</b>` +
+      `<div style="font-size:12px; color:var(--ink-soft); margin-top:2px;">${x.isToday ? '本日' : '<b style="color:#B23E4C;">前日</b>'} ${md}／${zone} ${escapeHtml(x.start)}〜${escapeHtml(x.end)}／¥${fee}${x.known ? '' : '／名簿に無し'}／${x.state === 'pending' ? '受付済み・会計待ち' : '<b style="color:#B23E4C;">受付なし</b>'}</div></div>` +
+      `<button type="button" class="btn btn-secondary" style="flex:0 0 auto; padding:8px 14px; font-size:13px;" onclick="sfExtUnpaidGo('${escapeHtml(x.id)}')">${x.state === 'pending' ? '会計へ' : '受付して会計へ'}</button>` +
+      `</div>`;
+  }).join('');
+}
+function sfExtUnpaidRender() {
+  const rows = sfExtUnpaidRows();
+  const a = document.getElementById('extUnpaidInternal'), ac = document.getElementById('extUnpaidInternalCard');
+  if (a && ac) { ac.style.display = rows.length ? '' : 'none'; a.innerHTML = rows.length ? sfExtUnpaidHtml(rows) : ''; }
+  const d = document.getElementById('extUnpaidDaily');
+  if (d) {
+    d.style.display = rows.length ? '' : 'none';
+    d.innerHTML = rows.length
+      ? `<div style="font-family:var(--serif-jp); font-size:13.5px; font-weight:600; color:#B23E4C; margin-bottom:4px;">早朝・延長の未会計 ${rows.length}件（本日・前日）</div>` +
+        `<div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:4px;">予約ボードに料金のかかる早朝・延長の予約がありますが、お会計の記録がありません。</div>` + sfExtUnpaidHtml(rows)
+      : '';
+  }
+  return rows.length;
+}
+/* 行のボタン：visit が無ければ既存のワンタップ受付（sfKinderTapIn）で作り、そのままお会計画面へ。
+   延長はお迎え時刻の初期値を予約の終了時刻にする（visit の終了予定は従来どおり固定の 20:00）。 */
+function sfExtUnpaidGo(sfId) {
+  if (!tlGateWrite()) return;
+  const r = sfLoadShared().find(x => x && x.id === sfId);
+  if (!r) return toast('予約が見つかりません（画面を更新してください）', true);
+  let v = sfExtUnpaidVisitOf(r);
+  if (v && v.paymentStatus === 'paid') { sfExtUnpaidRender(); return toast('すでにお会計済みです', true); }
+  if (!v) { sfKinderTapIn(sfId); v = (DATA.visits || []).find(x => x && x.sfId === sfId) || null; }
+  if (!v) { sfExtUnpaidRender(); return; }   // 受付できなかった（理由は sfKinderTapIn が toast 済み）
+  selectPayment(v.id);
+  try {
+    if (r.salon === 'ext_pm' && /^\d{1,2}:\d{2}$/.test(String(r.end || ''))) {
+      const p = String(r.end).split(':'), hSel = document.getElementById('actualEndH'), mSel = document.getElementById('actualEndM');
+      if (hSel && mSel) {
+        hSel.value = parseInt(p[0], 10);
+        let mm = Math.round(parseInt(p[1], 10) / 5) * 5; if (mm >= 60) mm = 55;
+        mSel.value = mm;
+        if (typeof onActualPickupChange === 'function') onActualPickupChange();
+      }
+    }
+  } catch (e) { console.error('[SF-EXTUNPAID-20261202] お迎え時刻の初期値セットに失敗', e); }
+}
+
 function sfRenderKinderTap() {
+  try { sfExtUnpaidRender(); } catch (e) {}   /* SF-EXTUNPAID-20261202 : 予約・名簿・日付が変わるたびに未会計も出し直す */
   const box = document.getElementById('kinderTapList');
   if (!box) return;
   const dateEl = document.getElementById('internalDate');
@@ -17889,6 +18018,7 @@ function renderDailyReport() {
   const dateStr = document.getElementById('reportDate').value;
   const branch = DATA.settings.branch;
   const el = document.getElementById('dailyReportBody');
+  try { sfExtUnpaidRender(); } catch (e) {}   /* SF-EXTUNPAID-20261202 */
   
   if (!dateStr) {
     el.innerHTML = '<div class="empty">日付を選択してください</div>';
