@@ -6724,11 +6724,11 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
           <span class="time-colon">:</span>
           <div class="time-picker-wrap">
             <div class="date-picker has-value">
-              <button class="picker-btn btn-left" type="button" onclick="adjustVisitTime('Start', 'min', -10)">
+              <button class="picker-btn btn-left" type="button" onclick="adjustVisitTime('Start', 'min', -5)">
                 <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
               </button>
               <select class="date-select no-style" id="visitStartM" onchange="onVisitTimeChange()"></select>
-              <button class="picker-btn btn-right" type="button" onclick="adjustVisitTime('Start', 'min', 10)">
+              <button class="picker-btn btn-right" type="button" onclick="adjustVisitTime('Start', 'min', 5)">
                 <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
               </button>
             </div>
@@ -6757,11 +6757,11 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
           <span class="time-colon">:</span>
           <div class="time-picker-wrap">
             <div class="date-picker has-value">
-              <button class="picker-btn btn-left" type="button" onclick="adjustVisitTime('End', 'min', -10)">
+              <button class="picker-btn btn-left" type="button" onclick="adjustVisitTime('End', 'min', -5)">
                 <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
               </button>
               <select class="date-select no-style" id="visitEndM" onchange="onVisitTimeChange()"></select>
-              <button class="picker-btn btn-right" type="button" onclick="adjustVisitTime('End', 'min', 10)">
+              <button class="picker-btn btn-right" type="button" onclick="adjustVisitTime('End', 'min', 5)">
                 <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
               </button>
             </div>
@@ -8260,11 +8260,11 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
           <span class="time-colon">:</span>
           <div class="time-picker-wrap">
             <div class="date-picker has-value">
-              <button class="picker-btn btn-left" type="button" onclick="adjustResTime('start', 'min', -10)">
+              <button class="picker-btn btn-left" type="button" onclick="adjustResTime('start', 'min', -5)">
                 <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
               </button>
               <select class="date-select no-style" id="resStartM"></select>
-              <button class="picker-btn btn-right" type="button" onclick="adjustResTime('start', 'min', 10)">
+              <button class="picker-btn btn-right" type="button" onclick="adjustResTime('start', 'min', 5)">
                 <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
               </button>
             </div>
@@ -8293,11 +8293,11 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
           <span class="time-colon">:</span>
           <div class="time-picker-wrap">
             <div class="date-picker has-value">
-              <button class="picker-btn btn-left" type="button" onclick="adjustResTime('end', 'min', -10)">
+              <button class="picker-btn btn-left" type="button" onclick="adjustResTime('end', 'min', -5)">
                 <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
               </button>
               <select class="date-select no-style" id="resEndM"></select>
-              <button class="picker-btn btn-right" type="button" onclick="adjustResTime('end', 'min', 10)">
+              <button class="picker-btn btn-right" type="button" onclick="adjustResTime('end', 'min', 5)">
                 <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
               </button>
             </div>
@@ -11723,11 +11723,11 @@ function initVisitTimePickers() {
       }
     }
   });
-  // 分セレクト初期化(10分刻み)
+  // 分セレクト初期化(5分刻み。SF-TIME5-20261202 : 10分 → 5分。ボードの 11:35 などをそのまま受けられる)
   ['visitStartM', 'visitEndM'].forEach(id => {
     const sel = document.getElementById(id);
     if (sel && sel.options.length <= 0) {
-      for (let m = 0; m < 60; m += 10) {
+      for (let m = 0; m < 60; m += 5) {
         const o = document.createElement('option');
         o.value = m;
         o.textContent = String(m).padStart(2, '0');
@@ -11739,7 +11739,7 @@ function initVisitTimePickers() {
   // 現在時刻を開始時刻のデフォルトに
   const now = new Date();
   let curH = now.getHours();
-  let curM = Math.floor(now.getMinutes() / 10) * 10;
+  let curM = Math.floor(now.getMinutes() / 5) * 5;   /* SF-TIME5-20261202 */
   if (curH < 7) curH = 7;
   if (curH > 21) curH = 21;
   document.getElementById('visitStartH').value = curH;
@@ -13897,7 +13897,7 @@ function initReservationTimePickers() {
         sel.appendChild(o);
       }
     } else {
-      for (let m = 0; m < 60; m += 10) {
+      for (let m = 0; m < 60; m += 5) {   /* SF-TIME5-20261202 */
         const o = document.createElement('option');
         o.value = m;
         o.textContent = String(m).padStart(2, '0');
@@ -13923,8 +13923,9 @@ function adjustResTime(part, unit, delta) {
     if (h > 21) h = 7;
   } else {
     m += delta;
-    if (m >= 60) { m = 0; h += 1; if (h > 21) h = 7; }
-    if (m < 0) { m = 50; h -= 1; if (h < 7) h = 21; }
+    /* SF-TIME5-20261202 : 5分刻み。繰り上げ・繰り下げは刻みに依存しない形に */
+    if (m >= 60) { m -= 60; h += 1; if (h > 21) h = 7; }
+    if (m < 0) { m += 60; h -= 1; if (h < 7) h = 21; }
   }
   hSel.value = h;
   mSel.value = m;
@@ -14714,7 +14715,7 @@ function applyPartyCarry() {
       var hSel = document.getElementById('actualEndH'), mSel = document.getElementById('actualEndM');
       if (hSel && mSel) {
         hSel.value = parseInt(p[0], 10);
-        var mm = Math.round(parseInt(p[1], 10) / 10) * 10; if (mm >= 60) mm = 50;
+        var mm = Math.round(parseInt(p[1], 10) / 5) * 5; if (mm >= 60) mm = 55;   /* SF-TIME5-20261202 */
         mSel.value = mm;
         if (typeof onActualPickupChange === 'function') onActualPickupChange();
         if (typeof initDiscountUI === 'function') initDiscountUI(currentPaymentVisit);
@@ -15037,11 +15038,11 @@ function renderTimeDisplayGroup(v) {
           <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
         </button>
         <span class="ut-picker-colon">:</span>
-        <button class="ut-picker-btn" type="button" onclick="adjustActualPickup('min', -10)" aria-label="分を減らす">
+        <button class="ut-picker-btn" type="button" onclick="adjustActualPickup('min', -5)" aria-label="分を減らす">
           <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <select class="ut-picker-select" id="actualEndM" onchange="onActualPickupChange()"></select>
-        <button class="ut-picker-btn" type="button" onclick="adjustActualPickup('min', 10)" aria-label="分を増やす">
+        <button class="ut-picker-btn" type="button" onclick="adjustActualPickup('min', 5)" aria-label="分を増やす">
           <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
         </button>
       </div>
@@ -15064,7 +15065,7 @@ function initActualPickupPickers(v) {
   // 分セレクト(10分刻み)
   const mSel = document.getElementById('actualEndM');
   if (mSel && mSel.options.length === 0) {
-    for (let m = 0; m < 60; m += 10) {
+    for (let m = 0; m < 60; m += 5) {   /* SF-TIME5-20261202 : 19:05（延長の無料側の上限）を選べる */
       const o = document.createElement('option');
       o.value = m;
       o.textContent = String(m).padStart(2, '0');
@@ -15077,10 +15078,10 @@ function initActualPickupPickers(v) {
     const parts = defaultTime.split(':');
     if (parts.length === 2) {
       hSel.value = parseInt(parts[0], 10);
-      // 分は10分刻みに丸める
+      // 分は5分刻みに丸める（SF-TIME5-20261202 : 10分 → 5分。17:15 が 17:20 に化けない）
       let mNum = parseInt(parts[1], 10);
-      mNum = Math.round(mNum / 10) * 10;
-      if (mNum >= 60) mNum = 50;
+      mNum = Math.round(mNum / 5) * 5;
+      if (mNum >= 60) mNum = 55;
       mSel.value = mNum;
     }
   }

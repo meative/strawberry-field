@@ -820,6 +820,11 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
           <label>開始時刻</label>
           <select id="wantStart" onchange="checkAvailability()"></select>
         </div>
+        <!-- SF-TIME5-20261202 : 終了時刻を5分刻みで直接選べる（「お預かりの長さ」と連動） -->
+        <div class="want-group">
+          <label>終了時刻</label>
+          <select id="wantEnd" onchange="sfT5OnEnd('want')"></select>
+        </div>
         <div class="want-group">
           <label>お預かりの長さ</label>
           <select id="wantDur" onchange="checkAvailability()">
@@ -1105,7 +1110,7 @@ function sfAdd(rec) {
 // ===== 設定 =====
 /* SF-TIME10-20261119 : 開始時刻を10分刻みに（ボードと揃える）。従来は30分スロット。
    空き判定・候補・制限は SLOTS / N / SLOT_MIN で書かれているので、そのまま10分単位で判定される。 */
-const START_HOUR = 8, END_HOUR = 18, SLOT_MIN = 10;
+const START_HOUR = 8, END_HOUR = 18, SLOT_MIN = 5;   /* SF-TIME5-20261202 : 10分 → 5分刻み。判定は SLOTS / N / SLOT_MIN 経由なのでそのまま5分単位になる */
 const SLOTS = [];
 for (let _m = START_HOUR * 60; _m < END_HOUR * 60; _m += SLOT_MIN) { SLOTS.push(`${String(Math.floor(_m / 60)).padStart(2,'0')}:${String(_m % 60).padStart(2,'0')}`); }
 const N = SLOTS.length;
@@ -1118,6 +1123,49 @@ function sfSlotSpan(start, end) {
   const S = START_HOUR * 60;
   const a = timeToMin(String(start || '00:00')), b = timeToMin(String(end || '00:00'));
   return [Math.max(0, Math.floor((a - S) / SLOT_MIN)), Math.min(N, Math.ceil((b - S) / SLOT_MIN))];
+}
+
+/* SF-TIME5-20261202 : 終了時刻を5分刻みで直接選べるようにする。
+   正本は従来どおり「お預かりの長さ」セレクト（wantDur / pfDur）。終了時刻を選ぶと、その長さ（65分など）を
+   長さセレクトに足して選ぶだけなので、判定・候補・保存の経路は無改変。 */
+function sfT5DurJp(m) {
+  m = Number(m) || 0;
+  if (m < 60) return m + '分';
+  if (m === 90) return '1時間半';
+  if (m === 150) return '2時間半';
+  return Math.floor(m / 60) + '時間' + (m % 60 ? (m % 60) + '分' : '');
+}
+function sfT5EnsureDur(sel, dur) {
+  if (!sel || !(dur > 0)) return;
+  var v = String(dur), i;
+  for (i = 0; i < sel.options.length; i++) if (sel.options[i].value === v) return;
+  var o = document.createElement('option'); o.value = v; o.textContent = sfT5DurJp(dur); o.setAttribute('data-t5', '1');
+  var before = null;
+  for (i = 0; i < sel.options.length; i++) if (Number(sel.options[i].value) > dur) { before = sel.options[i]; break; }
+  sel.insertBefore(o, before);
+}
+function sfT5MaxEnd() {
+  var hi = 0;
+  try { Object.keys(ACCEPT).forEach(function (k) { var c = ACCEPT[k] && ACCEPT[k].closeEnd; if (c) hi = Math.max(hi, timeToMin(c)); }); } catch (e) {}
+  return hi || END_HOUR * 60;
+}
+/* 終了時刻の選択肢（開始の5分後〜受付終了・5分刻み）を作り直し、開始＋長さ を選ぶ。
+   受付終了を超える終了は、その時刻を足して正直に見せる（可否は従来の判定がそのまま決める）。 */
+function sfT5FillEnd(endSel, start, dur) {
+  if (!endSel) return;
+  if (!start || !(dur > 0)) { endSel.innerHTML = ''; return; }
+  var s = timeToMin(start), hi = sfT5MaxEnd(), cur = s + dur, mins = [], m;
+  for (m = s + 5; m <= hi; m += 5) mins.push(m);
+  if (mins.indexOf(cur) === -1) { mins.push(cur); mins.sort(function (a, b) { return a - b; }); }
+  endSel.innerHTML = mins.map(function (x) { return '<option' + (x === cur ? ' selected' : '') + '>' + minToTime(x) + '</option>'; }).join('');
+}
+function sfT5OnEnd(kind) {
+  var st = document.getElementById(kind + 'Start'), en = document.getElementById(kind + 'End'), du = document.getElementById(kind + 'Dur');
+  if (!st || !en || !du || !st.value || !en.value) return;
+  var d = timeToMin(en.value) - timeToMin(st.value);
+  if (!(d > 0)) return;
+  sfT5EnsureDur(du, d); du.value = String(d);
+  if (kind === 'pf') partyOnTime(); else checkAvailability();
 }
 
 const AGES = [
@@ -1421,6 +1469,7 @@ function rangeAvailable(age, sIdx, eIdx) {
 function checkAvailability() {
   const start = document.getElementById('wantStart').value;
   const dur = parseInt(document.getElementById('wantDur').value);
+  try { sfT5FillEnd(document.getElementById('wantEnd'), start, dur); } catch (e) {}   /* SF-TIME5-20261202 : 終了時刻の表示を開始・長さに合わせる */
   const area = document.getElementById('resultArea');
   if (!start) { area.innerHTML = ''; return; }
   rebuildUsed();
@@ -1505,6 +1554,7 @@ function findAlternatives(slots, dur, aroundIdx) {
   const slotsNeeded = dur / SLOT_MIN;
   const candidates = [];
   for (let s = 0; s + slotsNeeded <= N; s++) {
+    if (timeToMin(SLOTS[s]) % 10) continue;   /* SF-TIME5-20261202 : 候補の案内は従来どおり10分おき（5分おきだと 10:00 / 10:05 / 10:10 と固まって役に立たない） */
     if (slots.every(_s => rangeAvailable(_s, s, s + slotsNeeded))) candidates.push(s);
   }
   // aroundIdxに近い順
@@ -1755,6 +1805,7 @@ function ensurePartyUI() {
       '<div class="pf-sec"><div class="pf-sec-h"><i>2</i>お預かりの時間（全員おなじ時刻）</div>' +
         '<div class="pf-time">' +
           '<div class="pf-tg"><label>開始時刻</label><select id="pfStart" onchange="partyOnTime()"></select></div>' +
+          '<div class="pf-tg"><label>終了時刻</label><select id="pfEnd" onchange="sfT5OnEnd(&quot;pf&quot;)"></select></div>' +   /* SF-TIME5-20261202 */
           '<div class="pf-tg"><label>お預かりの長さ</label><select id="pfDur" onchange="partyOnTime()">' +
             '<option value="30">30分</option><option value="60">1時間</option><option value="90" selected>1時間半</option>' +
             '<option value="120">2時間</option><option value="150">2時間半</option><option value="180">3時間</option><option value="240">4時間</option>' +
@@ -1834,7 +1885,10 @@ function renderPartyPanel() {
   /* ② 時間（全員おなじ） */
   try { partyBuildTimeOptions(); } catch (e2) {}
   var dsel = document.getElementById('pfDur');
+  /* SF-TIME5-20261202 : パネルは毎回作り直されるので、終了時刻から決めた長さ（65分など）を選択肢に足し直す */
+  try { sfT5EnsureDur(dsel, partyDur); } catch (e3) {}
   if (dsel && String(partyDur) !== dsel.value) dsel.value = String(partyDur);
+  try { sfT5FillEnd(document.getElementById('pfEnd'), partyStart, partyDur); } catch (e4) {}
 
   /* ③ 判定 */
   var ready = partyKidsReady();
@@ -1874,7 +1928,7 @@ function renderPartyPanel() {
       var list = [];
       try { list = partyAlternatives(); } catch (e4) { list = []; }
       alt.innerHTML = list.length
-        ? ('<div class="pf-alt-h">この組 ' + partyKids.length + '名 が全員入れる時間（' + (partyDur / 60 >= 1 ? (partyDur / 60) + '時間' : partyDur + '分') + '）</div>' +
+        ? ('<div class="pf-alt-h">この組 ' + partyKids.length + '名 が全員入れる時間（' + sfT5DurJp(partyDur) /* SF-TIME5-20261202 : 65分を「1.0833時間」と出さない */ + '）</div>' +
            list.map(function (o) { return '<button onclick="partyPickAlt(&quot;' + o.start + '&quot;)">' + o.start + '〜' + o.end + '</button>'; }).join(''))
         : '<div class="pf-alt-h">この長さでは、全員が入れる時間が見つかりませんでした。長さを短くするか、日を変えてください。</div>';
       alt.style.display = '';
@@ -2045,6 +2099,7 @@ function partyAlternatives() {
     var t = SLOTS[i];
     if (t < w.open || t > w.close) continue;
     if (t === partyStart) continue;
+    if (timeToMin(t) % 10) continue;   /* SF-TIME5-20261202 : 候補の案内は従来どおり10分おき */
     if (partyGroupCheck(partyMembersAt(t)).ok) {
       out.push({ start: t, end: minToTime(timeToMin(t) + partyDur) });
     }

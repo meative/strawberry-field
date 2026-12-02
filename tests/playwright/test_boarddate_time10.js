@@ -132,9 +132,9 @@ const fill = (page, o) => page.evaluate((o) => {
       let v = await page.evaluate(() => ({ start: document.getElementById('mStart').value,
         opts: Array.from(document.getElementById('mStart').options).map(o => o.value) }));
       check(t.file, '[6a] 旧予約 11:45 は編集で 11:45 のまま選ばれる', v.start === '11:45', v.start);
-      const tens = v.opts.filter(x => x !== '11:45');
-      check(t.file, '[6b] 選択肢は 07:00〜19:50 の10分刻み（＋その予約の時刻だけ）', tens.length === 78 && tens[0] === '07:00' && tens[77] === '19:50'
-        && tens.every(x => Number(x.slice(3)) % 10 === 0) && v.opts.indexOf('11:40') !== -1 && v.opts.indexOf('11:50') !== -1, v.opts.length + ' ' + v.opts.slice(0, 8).join(','));
+      const tens = v.opts;   // SF-TIME5-20261202 : 10分 → 5分刻み（11:45 も刻みに乗る）
+      check(t.file, '[6b] 選択肢は 07:00〜19:55 の5分刻み（SF-TIME5 で10分から変更）', tens.length === 156 && tens[0] === '07:00' && tens[155] === '19:55'
+        && tens.every(x => Number(x.slice(3)) % 5 === 0) && v.opts.indexOf('11:40') !== -1 && v.opts.indexOf('11:45') !== -1, v.opts.length + ' ' + v.opts.slice(0, 8).join(','));
       await page.evaluate(() => { document.getElementById('mDate').value = '2026-11-20'; document.getElementById('mDate').dispatchEvent(new Event('change')); saveBooking(); });
       await page.waitForTimeout(150);
       const d = await dlg(page);
@@ -175,7 +175,7 @@ const fill = (page, o) => page.evaluate((o) => {
       Y.value = '2024'; onBirthChange(); M.value = '5'; onBirthChange();
     }, { g: t.garden });
     let v = await page.evaluate(() => Array.from(document.getElementById('wantStart').options).map(o => o.value));
-    check(t.file, '[S1] 開始時刻の選択肢が10分刻み（09:30〜16:00）', v[0] === '09:30' && v[1] === '09:40' && v[v.length - 1] === '16:00' && v.length === 40, v.length + ' ' + v.slice(0, 4).join(','));
+    check(t.file, '[S1] 開始時刻の選択肢が5分刻み（09:30〜16:00。SF-TIME5 で10分から変更）', v[0] === '09:30' && v[1] === '09:35' && v[v.length - 1] === '16:00' && v.length === 79, v.length + ' ' + v.slice(0, 4).join(','));
     const judge = (start, dur) => page.evaluate(({ start, dur }) => {
       const S = document.getElementById('wantStart'), D = document.getElementById('wantDur');
       S.value = start; D.value = String(dur); checkAvailability();
@@ -186,11 +186,11 @@ const fill = (page, o) => page.evaluate((o) => {
     check(t.file, '[S2] 10:10〜11:40 は空き（10分の開始で判定できる）', v.head.indexOf('お預かりできます') !== -1 && v.book, JSON.stringify(v));
     v = await judge('10:20', 90);
     check(t.file, '[S3] 10:20〜11:50 はボードの 11:45 開始と重なるので満員（従来は 11:45 が数えられず漏れていた）', v.head === 'この時間は満員です' && !v.book, JSON.stringify(v));
-    check(t.file, '[S4] 候補は10分刻みで、11:45〜14:45 と重ならない', v.alts.length > 0 && v.alts.every(a => { const s = a.slice(0, 5), e = a.slice(-5); return (e <= '11:45' || s >= '14:45') && Number(s.slice(3)) % 10 === 0; }), v.alts.join(' / '));
+    check(t.file, '[S4] 候補は10分おき（SF-TIME5 でも据え置き）で、11:45〜14:45 と重ならない', v.alts.length > 0 && v.alts.every(a => { const s = a.slice(0, 5), e = a.slice(-5); return (e <= '11:45' || s >= '14:45') && Number(s.slice(3)) % 10 === 0; }), v.alts.join(' / '));
     v = await judge('14:50', 60);
     check(t.file, '[S5] 14:50〜15:50 は空き（14:45 終了の直後）', v.head.indexOf('お預かりできます') !== -1, JSON.stringify(v));
     v = await page.evaluate(() => { rebuildUsed(); const i = SLOTS.indexOf('11:40'), j = SLOTS.indexOf('14:40'), k = SLOTS.indexOf('14:50'); return [used['2'][i], used['2'][i + 1], used['2'][j], used['2'][k]]; });
-    check(t.file, '[S6] 占有は分で重なるスロットに数える（11:40枠=1, 11:50=1, 14:40=1, 14:50=0）', JSON.stringify(v) === '[1,1,1,0]', JSON.stringify(v));
+    check(t.file, '[S6] 占有は分で重なるスロットに数える（5分枠：11:40=0, 11:45=1, 14:40=1, 14:50=0）', JSON.stringify(v) === '[0,1,1,0]', JSON.stringify(v));
     check(t.file, '[S] ページエラーなし', errors.length === 0, errors.join(' | '));
     await ctx.close();
   }

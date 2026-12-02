@@ -782,6 +782,21 @@ B：cancelled に reserved・no-show は効かず done は通る／取り消し�
 本番確認は `tests/prod/smoke_board_readonly.mjs`（新規・書き込み遮断）／`smoke_salon_readonly.mjs`。**実機確認は未了**。
 **12/4 に移された該当予約（`board_1795050500326_bn169`）はそのまま。** 誤って今日に入った分は編集で移されており、別の1件は存在しない。
 
+### 2026-12-02 に入った機能（SF-TIME5：開始・終了時刻を5分刻みに）
+
+| マーカー | 内容 | 対象 |
+|---|---|---|
+| `SF-TIME5-20261202` | **board**：開始セレクトを5分刻みに、**終了時刻セレクト `#mEnd`（5分刻み・開始の5分後〜20:00）を追加**。長さの正本は `SF_T5_DUR`（長さタブでも終了セレクトでも `setDuration()` 経由で同じ値を書く。`getDuration()` はこれを返す）。タブに無い長さ（65分など）はタブ未選択。**編集時に長さを最も近いタブへ丸めていたのを廃止**（45分の予約を開いて保存すると 30分/1時間に変わっていた）。盤面の目盛り（SLOTS 15分）・ドラッグの移動量は無改変。**salon**：`SLOT_MIN` 10→5（N=120）。**終了時刻セレクト `#wantEnd` / `#pfEnd` を追加**：選ぶと長さセレクト（wantDur / pfDur＝正本のまま）に「1時間5分」等の選択肢を足して選ぶだけ（`sfT5EnsureDur` / `sfT5FillEnd` / `sfT5OnEnd`）。判定・保存経路は無改変。**候補の案内（findAlternatives / partyAlternatives）は10分おきのまま**（5分おきだと 10:00 / 10:05 / 10:10 と固まる）。**timely**：分セレクト4系統（来園 visitStartM・終了予定 visitEndM・予約 resStartM/resEndM・実お迎え actualEndM）と ± ボタンを5分に。実お迎え初期値の丸めも5分（17:15 が 17:20 に化けない・**19:05 を選べる**）。料金計算（calcAmountFromTimes / calcInternalAmount / SF_EXT19_CUTOFF）は無改変。内部生タブの internalStart / internalEnd（固定の選択肢）と授乳・お伝え事項の時刻は対象外 | board 5本 + salon 3本 + timely |
+
+整合：ボードの定員（countReservations）は分の重なり、サロンの占有（sfSlotSpan）は5分枠に正確になった（10分枠では 11:45 開始の予約が 11:40 枠も
+埋めていた）。延長判定は実お迎え時刻の分比較で刻みに依存しない。
+パッチは `apps/sf_time5_20261202.py`（9本・アンカー一意検証・node --check）。検証は `tests/playwright/test_time5.js`
+（board 5本×13＋salon 3本×11＋timely 7＝105項目）＋既存18本 ALL PASS（test_boarddate_time10.js は刻みの期待値を5分に更新）。**実機確認は未了**。
+
+**11/9 月寒の延長 ¥700 未計上の調査（2026-12-02・読み取りのみ）**：該当児の sf_visits は存在せず（墓石も無し）、予約に tlDone / tlVisitId も無い
+＝**受付（会計待ち）そのものが作られていない**。名簿の monthlyPm は false。calcInternalAmount は 19:30・月極なしで ¥700 を返す（テスト済み）。
+月寒は 10〜11月の早朝・延長予約 579件に対し内部生の visit が0件で、内部生タブの受付が運用されていない。料金は visit の会計でしか立たない。
+
 ## 10. 作業の進め方（このプロジェクトの約束事）
 
 - **1ステップずつ**：バックアップ → 編集 → 構文チェック → **ユーザーの実機ブラウザ確認** → コミット

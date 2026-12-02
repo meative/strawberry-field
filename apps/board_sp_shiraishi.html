@@ -1303,7 +1303,12 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
     </div>
     <div class="field">
       <label>開始時刻</label>
-      <select id="mStart" onchange="updateEndPreview()"></select>
+      <select id="mStart" onchange="sfT5OnStart()"></select>
+    </div>
+    <!-- SF-TIME5-20261202 : 終了時刻を5分刻みで直接選べる（下の「ご利用時間」は近道。どちらで決めても同じ） -->
+    <div class="field">
+      <label>終了時刻</label>
+      <select id="mEnd" onchange="sfT5OnEnd()"></select>
     </div>
     <div class="field">
       <label>ご利用時間（お預かりの長さ）</label>
@@ -3043,22 +3048,43 @@ function minToTime(min) { const h=Math.floor(min/60), m=min%60; return `${String
 
 function buildStartSelect(start) {
   const s = document.getElementById('mStart');
-  /* SF-TIME10-20261119 : 開始時刻は10分刻み。旧予約の 11:45 や15分の空きコマのタップなど、
-     10分刻みに無い時刻はその時刻を選択肢に足して保つ（勝手に丸めない）。 */
+  /* SF-TIME10-20261119 → SF-TIME5-20261202 : 開始時刻は5分刻み。5分刻みに無い時刻（旧データ）は
+     その時刻を選択肢に足して保つ（勝手に丸めない）。 */
   const opts = [];
-  for (let m = START_HOUR * 60; m < END_HOUR * 60; m += 10) opts.push(minToTime(m));
+  for (let m = START_HOUR * 60; m < END_HOUR * 60; m += 5) opts.push(minToTime(m));
   if (start && /^\d{2}:\d{2}$/.test(start) && opts.indexOf(start) === -1) { opts.push(start); opts.sort(); }
   s.innerHTML = opts.map(t => `<option ${t===start?'selected':''}>${t}</option>`).join('');
 }
+/* SF-TIME5-20261202 : お預かりの長さ（分）の正本。長さタブでも終了時刻セレクトでもここに書く。
+   タブは30分単位の近道で、タブに無い長さ（65分など）のときはどのタブも選択状態にならない。 */
+let SF_T5_DUR = 90;
 function setDuration(dur) {
+  dur = parseInt(dur, 10);
+  if (!(dur > 0)) dur = 90;
+  SF_T5_DUR = dur;
   document.querySelectorAll('#mDurTabs .dur-tab').forEach(t => {
     t.classList.toggle('active', t.dataset.dur === String(dur));
   });
+  sfT5FillEnd();
   updateEndPreview();
 }
-function getDuration() {
-  const el = document.querySelector('#mDurTabs .dur-tab.active');
-  return el ? parseInt(el.dataset.dur) : 90;
+function getDuration() { return SF_T5_DUR; }
+/* 終了時刻の選択肢（開始の5分後〜閉園・5分刻み）を作り直し、開始＋長さ の時刻を選ぶ。
+   閉園を超える・5分刻みに無い終了（旧データ）は、その時刻を足して正直に見せる（保存時の閉園チェックは従来どおり）。 */
+function sfT5FillEnd() {
+  const S = document.getElementById('mStart'), E = document.getElementById('mEnd');
+  if (!S || !E || !S.value) return;
+  const s = timeToMin(S.value), hi = END_HOUR * 60, cur = s + SF_T5_DUR;
+  const mins = [];
+  for (let m = s + 5; m <= hi; m += 5) mins.push(m);
+  if (mins.indexOf(cur) === -1) { mins.push(cur); mins.sort((a, b) => a - b); }
+  E.innerHTML = mins.map(m => `<option ${m===cur?'selected':''}>${minToTime(m)}</option>`).join('');
+}
+function sfT5OnStart() { sfT5FillEnd(); updateEndPreview(); }   // 開始を変えたら長さを保って終了を動かす
+function sfT5OnEnd() {
+  const S = document.getElementById('mStart'), E = document.getElementById('mEnd');
+  const d = timeToMin(E.value) - timeToMin(S.value);
+  if (d > 0) setDuration(d);
 }
 // 開始 + 所要時間 から終了時刻を計算して表示
 function updateEndPreview() {
@@ -3080,10 +3106,9 @@ function updateEndPreview() {
 function setTimeFromRange(start, end) {
   buildStartSelect(start);
   const dur = timeToMin(end) - timeToMin(start);
-  // 該当する所要タブがあれば選択、なければ最も近いものに
-  const durs = [30,60,90,120,150,180,240,300];
-  const closest = durs.reduce((a,b) => Math.abs(b-dur) < Math.abs(a-dur) ? b : a, 90);
-  setDuration(durs.includes(dur) ? dur : closest);
+  /* SF-TIME5-20261202 : 実の長さをそのまま保つ（従来は最も近いタブに丸めていたため、
+     45分の予約を開いて保存すると 30分／1時間に変わっていた）。タブに無い長さはタブ未選択で終了時刻に出る。 */
+  setDuration(dur > 0 ? dur : 90);
 }
 
 // 所要時間タブのクリック
