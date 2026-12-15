@@ -7577,6 +7577,24 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
       <div id="dailyReportBody" class="report-body"></div>
       
       <!-- アクションボタン -->
+      <!-- SF-MONTHCSV-ACT-20261215 : 月の預かり表（実績）CSV。園と月を選び、来園記録から日付×30分枠・年齢別の人数を出す。読み取りだけ。印刷には出さない -->
+      <style>@media print { #actCsvRow { display: none !important; } }</style>
+      <div class="report-actions" id="actCsvRow" style="align-items: stretch;">
+        <div class="report-date-wrap" style="flex: 0 1 220px; min-width: 170px;">
+          <select id="actCsvBranch" class="report-date-input" style="font-family: var(--serif-jp);" aria-label="園"></select>
+        </div>
+        <div class="report-date-wrap" style="flex: 0 1 220px; min-width: 170px;">
+          <input type="month" id="actCsvMonth" class="report-date-input" aria-label="月">
+        </div>
+        <button class="ctrl-btn ctrl-btn-primary" id="actCsvBtn" onclick="sfActCsvDownload()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          この月の預かり表（実績）CSV
+        </button>
+      </div>
       <div class="report-actions">
         <button class="ctrl-btn ctrl-btn-primary" onclick="downloadDailyZoneCsv()">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>
@@ -18016,6 +18034,7 @@ function sfDiscountOf(v) {
 // 日報レンダリング
 function renderDailyReport() {
   const dateStr = document.getElementById('reportDate').value;
+  try { sfActCsvInit(); } catch (e) {}   /* SF-MONTHCSV-ACT-20261215 : 園・月の欄の初期値（空のときだけ） */
   const branch = DATA.settings.branch;
   const el = document.getElementById('dailyReportBody');
   try { sfExtUnpaidRender(); } catch (e) {}   /* SF-EXTUNPAID-20261202 */
@@ -18542,6 +18561,153 @@ function downloadCsv(filename, rows) {
   a.click();
   URL.revokeObjectURL(url);
   toast(`✓ ${filename} をダウンロードしました`);
+}
+
+/* ============================================================
+   SF-MONTHCSV-ACT-20261215 : 月の預かり表（実績）CSV（来園記録ベース・読み取りだけ）
+   予約ボードの SF-MONTHCSV / SF-MONTHCSV2（予約ベース）と並べてシフトと照らすために、
+   実際に受付した人数を同じ形式（日付×30分枠・年齢別・うちサロン経由・うち自園）で出す。
+   - 元データは DATA.visits（sf_visits のクラウドビュー。購読は全件で窓が無いので過去月も手元にある＝追加の読み取りなし）。
+     選んだ園（v.branch）・選んだ月（visitDate）。区分は全部（一般・WOODSTOCK・JANIS・見学会・体験券・早朝・延長）。
+     墓石（TL_TOMB）のある id は除く
+   - 時刻は受付（visitStart）〜お迎え（actualEnd）。actualEnd の無い会計済みは予定終了（visitEnd）。
+     お迎え未記録（会計待ちで actualEnd 無し）は 20:00 まで数えて備考に件数（早朝だけは早朝保育の終わり visitEnd まで）
+   - 年齢はその日の実年齢：お客様（DATA.customers）の birthY/birthM、内部生は幼稚舎名簿（KINDER_ROSTER）の birthY/birthM。
+     無ければ合計にだけ数える。1人は1区分にだけ
+   - うちサロン経由 = sfZoneKey が woodstock / janis、うち自園 = morning / extension
+   - visits / customers の初回同期前は作らない
+   ============================================================ */
+var SF_ACTCSV_STEP = 30, SF_ACTCSV_OPEN = 7 * 60, SF_ACTCSV_CLOSE = 20 * 60;   // 30分枠・07:00〜20:00（ボードと同じ）
+var SF_ACTCSV_WD = ['日', '月', '火', '水', '木', '金', '土'];
+var SF_ACTCSV_LABEL = 'この月の預かり表（実績）CSV';
+function sfActCsvMin(t) {
+  var p = String(t || '').split(':');
+  if (p.length < 2) return NaN;
+  var n = parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
+  return isNaN(n) ? NaN : n;
+}
+function sfActCsvTime(m) { return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }
+/* 園セレクトと月の欄。空のときだけ初期値（現在の園・日報の日付の月）を入れる */
+function sfActCsvInit() {
+  var sel = document.getElementById('actCsvBranch'), mon = document.getElementById('actCsvMonth');
+  if (sel && !sel.options.length) {
+    Object.keys(GARDEN_BRANCH).forEach(function (gid) {
+      var o = document.createElement('option'); o.value = GARDEN_BRANCH[gid]; o.textContent = GARDEN_BRANCH[gid]; sel.appendChild(o);
+    });
+    var cur = (DATA && DATA.settings) ? DATA.settings.branch : '';
+    if (cur && GARDEN_BRANCH[BRANCH_GARDEN[cur]]) sel.value = cur;
+  }
+  if (mon && !mon.value) {
+    var rd = document.getElementById('reportDate');
+    var d = (rd && /^\d{4}-\d{2}/.test(rd.value || '')) ? rd.value.slice(0, 7) : currentMonthStr();
+    mon.value = d;
+  }
+}
+/* 生年月：お客様（customerId）→ 幼稚舎名簿（childName）→ null */
+function sfActCsvBirthOf(v) {
+  if (v.customerId) {
+    var c = (DATA.customers || []).find(function (x) { return x && x.id === v.customerId; });
+    if (c && c.birthY && c.birthM) return { birthY: Number(c.birthY), birthM: Number(c.birthM) };
+  }
+  var nm = String(v.childName == null ? '' : v.childName).trim();
+  if (nm) {
+    var r = (window.KINDER_ROSTER || []).find(function (x) { return x && String(x.name || '').trim() === nm; });
+    if (r && r.birthY && r.birthM) return { birthY: Number(r.birthY), birthM: Number(r.birthM) };
+  }
+  return null;
+}
+/* その日の年齢区分 '0'/'1'/'2'/'3'。分からなければ null（ボードの sfMonthCsvAgeKey と同じ年月差） */
+function sfActCsvAgeKey(v, date) {
+  var b = sfActCsvBirthOf(v);
+  if (!b) return null;
+  var y = parseInt(String(date).slice(0, 4), 10), m = parseInt(String(date).slice(5, 7), 10);
+  var months = (y - b.birthY) * 12 + (m - b.birthM);
+  if (isNaN(months)) return null;
+  if (months < 0) months = 0;
+  return String(Math.min(Math.floor(months / 12), 3));
+}
+/* 対象の来園記録 → { rows:[{date, s, e, zone, age}], noEnd, noStart } */
+function sfActCsvRecords(ym, branch) {
+  var out = { rows: [], noEnd: 0, noStart: 0 };
+  (DATA.visits || []).forEach(function (v) {
+    if (!v || v.branch !== branch) return;
+    if (typeof v.visitDate !== 'string' || v.visitDate.slice(0, 7) !== ym) return;
+    if (v.id != null && TL_TOMB[String(v.id)]) return;                     // 削除済み（墓石）
+    if (!v.visitStart || isNaN(sfActCsvMin(v.visitStart))) { out.noStart++; return; }
+    var end = v.actualEnd || '';
+    if (!end && v.paymentStatus === 'paid') end = v.visitEnd || '';
+    if (!end) {
+      out.noEnd++;
+      end = (v.usageType === 'morning' && v.visitEnd) ? v.visitEnd : sfActCsvTime(SF_ACTCSV_CLOSE);   // 早朝だけは早朝保育の終わりまで
+    }
+    if (isNaN(sfActCsvMin(end))) end = sfActCsvTime(SF_ACTCSV_CLOSE);
+    out.rows.push({ date: v.visitDate, s: sfActCsvMin(v.visitStart), e: sfActCsvMin(end), zone: sfZoneKey(v), age: sfActCsvAgeKey(v, v.visitDate) });
+  });
+  return out;
+}
+/* CSV 本文（SF-MONTHCSV2 と同じ形式＋備考）。{ text, count, noEnd, noStart } */
+function sfActCsvBuild(ym, branch) {
+  var y = parseInt(ym.slice(0, 4), 10), m = parseInt(ym.slice(5, 7), 10);
+  var dim = new Date(y, m, 0).getDate();
+  var rec = sfActCsvRecords(ym, branch);
+  var byDate = {};
+  rec.rows.forEach(function (r) { (byDate[r.date] = byDate[r.date] || []).push(r); });
+  var lines = [['日付', '曜日', '時間帯', '0歳', '1歳', '2歳', '3歳〜', '合計', 'うちサロン経由', 'うち自園（早朝/延長）'].join(',')];
+  var daily = [];
+  for (var d = 1; d <= dim; d++) {
+    var ds = ym + '-' + String(d).padStart(2, '0');
+    var wd = SF_ACTCSV_WD[new Date(y, m - 1, d).getDay()];
+    var rows = byDate[ds] || [];
+    for (var t = SF_ACTCSV_OPEN; t < SF_ACTCSV_CLOSE; t += SF_ACTCSV_STEP) {
+      var s0 = t, e0 = t + SF_ACTCSV_STEP;
+      var c = { '0': 0, '1': 0, '2': 0, '3': 0 }, total = 0, salon = 0, own = 0;
+      rows.forEach(function (r) {
+        if (!(e0 > r.s && s0 < r.e)) return;                                 // 一部でもかかれば数える
+        total++;
+        if (r.zone === 'woodstock' || r.zone === 'janis') salon++;
+        if (r.zone === 'morning' || r.zone === 'extension') own++;
+        if (r.age != null) c[r.age]++;
+      });
+      lines.push([ds, wd, sfActCsvTime(s0) + '-' + sfActCsvTime(e0), c['0'], c['1'], c['2'], c['3'], total, salon, own].join(','));
+    }
+    var peak = 0;
+    rows.forEach(function (p) {
+      var n = 0;
+      rows.forEach(function (q) { if (p.s >= q.s && p.s < q.e) n++; });
+      if (n > peak) peak = n;
+    });
+    daily.push([ds, wd, rows.length, peak].join(','));
+  }
+  lines.push('');
+  lines.push('日別合計');
+  lines.push(['日付', '曜日', '延べ人数', '最大同時人数'].join(','));
+  Array.prototype.push.apply(lines, daily);
+  lines.push('');
+  lines.push('備考');
+  lines.push('お迎え未記録 ' + rec.noEnd + ' 件（受付時刻〜その日の 20:00 として数えました。早朝は早朝保育の終わりまで）');
+  if (rec.noStart > 0) lines.push('受付時刻なし ' + rec.noStart + ' 件（数えていません）');
+  return { text: lines.join('\r\n') + '\r\n', count: rec.rows.length, noEnd: rec.noEnd, noStart: rec.noStart };
+}
+/* ボタン：作って保存。戻り値 { name, text, count, noEnd }（作らなかったときは null） */
+function sfActCsvDownload() {
+  try { sfActCsvInit(); } catch (e) {}
+  var sel = document.getElementById('actCsvBranch'), mon = document.getElementById('actCsvMonth');
+  var branch = (sel && sel.value) || (DATA.settings ? DATA.settings.branch : '');
+  var ym = (mon && mon.value) || '';
+  if (!/^\d{4}-\d{2}$/.test(ym)) { toast('月を選択してください', true); return null; }
+  if (!branch || !BRANCH_GARDEN[branch]) { toast('園を選択してください', true); return null; }
+  if (!(TL_READY.visits && TL_READY.customers)) { toast('クラウドと同期中です。少し待ってからもう一度お試しください', true); return null; }
+  var built = sfActCsvBuild(ym, branch);
+  var name = '預かり表_実績_' + String(branch).replace(/園$/, '') + '_' + ym + '.csv';
+  var blob = new Blob(['\uFEFF' + built.text], { type: 'text/csv;charset=utf-8' });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = name; a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function () { try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch (e) {} }, 1500);
+  toast('✓ ' + name + ' をダウンロードしました（来園記録 ' + built.count + ' 件' + (built.noEnd ? '・お迎え未記録 ' + built.noEnd + ' 件' : '') + '）');
+  return { name: name, text: built.text, count: built.count, noEnd: built.noEnd };
 }
 
 // 日報 明細CSV

@@ -814,9 +814,21 @@ B：cancelled に reserved・no-show は効かず done は通る／取り消し�
 | `SF-MONTHCSV-20261215` | カレンダー（月選択）の下に**「この月の預かり表 CSV」**ボタン（`#calMonthCsvBtn` → `sfMonthCsvDownload()`）。シフトとの差異確認のため、**一時預かり（salon が temp / woodstock / janis＝`COUNTED_ZONES`）**の園児数を **日付×30分枠（7:00〜20:00）・年齢別**で月単位に出す。列：日付, 曜日, 時間帯, 0歳, 1歳, 2歳, 3歳〜, 合計, うちサロン経由（woodstock / janis）。末尾に「日別合計」ブロック（日付, 曜日, 延べ人数, 最大同時人数）。元データは `sfLoad()`（写し＋アーカイブ）で当園・当月・キャンセル除く、早朝・延長（ext_am / ext_pm）は含めない。**枠に一部でもかかれば1人**（`countReservations` と同じ重なり判定）。**年齢はその日の実年齢**：生年月（birthY / birthM）があれば予約日の月齢（`ageMonthsFromYM` と同じ年月差）、無い古い予約は保存された age / months（`totalMonths`）。1人は1区分にだけ数える（定員チップの「18ヶ月以下は 0・1 両枠を消費」は定員の減らし方なので使わない）。年齢不明は合計のみ。窓より前の月は既存の `sfArchiveEnsure`（SF-ARCHIVE-BOARD）で **getDocs 1回・キャッシュ**（読み終わりは新設の `SF_ARCHIVE_PENDING[ym]` で待つ。SF_MIRROR には混ぜない）。BOM 付き UTF-8・CRLF、ファイル名 `預かり表_<園名（末尾の園を除く）>_<YYYY-MM>.csv`。**読み取りだけ・書き込みなし** | board 5本 |
 
 パッチは `apps/sf_monthcsv_20261215.py`（5本×5編集・アンカー一意検証・node --check）。検証は `tests/playwright/test_monthcsv.js`
-（5本×28＝140項目：3日分の種まき→該当セル／キャンセル・早朝延長・他園の除外／実年齢（保存 0歳11ヶ月でも当日 12ヶ月なら 1歳）／
+（MONTHCSV2 後は 5本×31＝155項目：3日分の種まき→該当セル／キャンセル・早朝延長・他園の除外／実年齢（保存 0歳11ヶ月でも当日 12ヶ月なら 1歳）／
 一部重なりで1人／日別合計／BOM・CRLF・ファイル名／窓外の月は getDocs 1回・2回目はキャッシュ／読み込み失敗は案内だけ・復旧後に読める／
 書き込みゼロ・JSエラー0）＋既存20本 ALL PASS。本番確認は `tests/prod/smoke_board_readonly.mjs`。**実機確認（iPad でのダウンロード先）は未了**。
+
+### 2026-12-15 に入った機能（SF-MONTHCSV2 / SF-MONTHCSV-ACT：預かり表 CSV に早朝・延長、受付側の実績 CSV）
+
+| マーカー | 内容 | 対象 |
+|---|---|---|
+| `SF-MONTHCSV2-20261215` | 月の預かり表 CSV の集計対象に**自園生徒の早朝・延長（ext_am / ext_pm）**を加える（`sfMonthCsvZoneOk` = COUNTED_ZONES ∪ `SF_MONTHCSV_OWN`）。列は 日付, 曜日, 時間帯, 0歳, 1歳, 2歳, 3歳〜, 合計, うちサロン経由, **うち自園（早朝/延長）** の10列。年齢別の列・合計・日別合計にも自園生徒が入る。年齢はその日の実年齢で、幼稚舎の予約に生年月が無ければ**名簿（`kinderBirthOf`＝ボードの実年齢表示と同じ）**、それも無ければ保存の age/months。30分枠・BOM・CRLF・ファイル名・窓外の読み方は不変 | board 5本 |
+| `SF-MONTHCSV-ACT-20261215` | 受付アプリの日報に**「この月の預かり表（実績）CSV」**（園セレクト `#actCsvBranch`＝GARDEN_BRANCH の4園・月 `#actCsvMonth`・ボタン → `sfActCsvDownload()`。既定は現在の園と日報の日付の月）。元データは **DATA.visits（sf_visits のクラウドビュー）**の選んだ園・月で、区分（`sfZoneKey`）は全部（一般・WOODSTOCK・JANIS・見学会・体験券・早朝・延長）。墓石（TL_TOMB）のある id は除く。**時刻は受付 visitStart〜お迎え actualEnd**（actualEnd の無い会計済みは予定終了 visitEnd）。**お迎え未記録（会計待ちで actualEnd 無し）は 20:00 まで数え、末尾の備考に「お迎え未記録 N 件」**（早朝 morning だけは早朝保育の終わり visitEnd まで。受付時刻の無い記録は数えず備考に件数）。年齢はその日の実年齢：お客様（DATA.customers）の birthY/birthM、内部生は幼稚舎名簿 KINDER_ROSTER の birthY/birthM、無ければ合計のみ。形式（列・30分枠・日別合計ブロック・BOM・CRLF）は SF-MONTHCSV2 と同じ＋末尾に「備考」。ファイル名 `預かり表_実績_<園名（末尾の園を除く）>_<YYYY-MM>.csv`。**sf_visits の購読は全件で窓が無い**ので過去月も手元にあり **getDocs は要らない（追加の読み取りなし）**。TL_READY.visits / customers が立つまでは作らない。読み取りだけ・書き込みなし | timely |
+
+パッチは `apps/sf_monthcsv2_20261215.py`（board 5本×6編集）と `apps/sf_monthcsv_act_20261215.py`（timely 3編集）。いずれもアンカー一意検証・node --check。
+検証は `tests/playwright/test_monthcsv.js`（155項目・MONTHCSV2 の期待値に更新）と `tests/playwright/test_monthcsv_act.js`（28項目：3日分の来園記録の種まき→該当セル／
+内部生が年齢列・合計・うち自園／墓石の除外／お迎え未記録が 20:00 まで＋備考／見学会はどちらの「うち」にも入らない／他園・園切替／過去月を getDocs なしで／同期前は作らない／書き込みゼロ）
+＋既存20本 ALL PASS。本番確認は `tests/prod/smoke_board_readonly.mjs` と新設の `tests/prod/smoke_timely_readonly.mjs`（書き込み遮断）。**実機確認は未了**。
 
 ## 10. 作業の進め方（このプロジェクトの約束事）
 
