@@ -56,6 +56,9 @@ node tests/playwright/test_archive_timely.js                                    
 - `test_cxlack.js` … SF-CXLACK-20261027 : notify 3本。美容室キャンセルのカードがキャンセル後に起動した端末でも「確認しました」で消え
   （c に done・n 削除）、リロード後も消えたまま、通知の ts は cancelledAt に固定され起動端末が n を書き直さない、NFGUARD2 の B が
   cancelled を守る、取り消しで reserved に戻る
+- `test_monthcsv.js` … SF-MONTHCSV-20261215 : board 5本。カレンダーの「この月の預かり表 CSV」。3日分の種まき→日付×30分枠・年齢別の
+  該当セル、キャンセル・早朝延長・他園の除外、その日の実年齢、一部重なりで1人、日別合計、BOM・CRLF・ファイル名、窓外の月は getDocs 1回、
+  読み込み失敗の案内と復旧、書き込みゼロ（ダウンロードは Playwright の download イベントで受ける）
 - `stubs.js` の `getDocs` は `window.__cloud[コレクション]` を where 条件で絞って返す。`window.__cloudFail = true` で失敗させられる。
   `getDoc` も同様に `window.__cloud` から id 一致の1件を返す。`window.__fsHang = true` で setDoc / updateDoc / deleteDoc を永遠に未決着にできる
 

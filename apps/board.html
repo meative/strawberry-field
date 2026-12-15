@@ -140,6 +140,9 @@ body {
 .cal-day.has-booking::after { content: ''; position: absolute; transform: translateY(12px); width: 4px; height: 4px; border-radius: 50%; background: var(--gold-deep); }
 .cal-today { width: 100%; margin-top: 14px; background: var(--ivory); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-family: var(--serif-jp); font-size: 13px; color: var(--ink-soft); cursor: pointer; transition: all var(--transition); }
 .cal-today:active { background: var(--tiffany-soft); border-color: var(--tiffany); }
+/* SF-MONTHCSV-20261215 : カレンダーの「この月の預かり表 CSV」ボタン（読み取りだけ） */
+.cal-csv { margin-top: 8px; }
+.cal-csv:disabled { opacity: 0.55; cursor: default; }
 
 /* ===== 保育園管理設定（年齢別定員） ===== */
 .cap-open-btn { appearance:none; border:1px solid var(--line); background:var(--white); color:var(--ink-soft); font-family:var(--serif-jp); font-size:13px; padding:8px 14px; min-height:44px; border-radius:8px; cursor:pointer; transition:all var(--transition); }
@@ -1118,6 +1121,8 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
     <div class="cal-weekdays"><span>日</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span><span>土</span></div>
     <div class="cal-grid" id="calGrid"></div>
     <button class="cal-today" id="calTodayBtn" onclick="calGoToday()">本日に戻る</button>
+    <!-- SF-MONTHCSV-20261215 : 表示中の月の一時預かり人数（日付×30分枠・年齢別）を CSV にする。読み取りだけ -->
+    <button type="button" class="cal-today cal-csv" id="calMonthCsvBtn" onclick="sfMonthCsvDownload()">この月の預かり表 CSV</button>
   </div>
 </div>
 
@@ -1400,6 +1405,7 @@ let SF_MIRROR = [];
 let SF_ARCHIVE = {};          // { 'YYYY-MM': [records] } 読み込み済みの月（全園ぶん。園の絞り込みは下流で従来どおり）
 let SF_ARCHIVE_STATE = {};    // { 'YYYY-MM': 'loading' | 'loaded' | 'error' }
 let SF_ARCHIVE_EDIT = {};     // { 'YYYY-MM': true } 「この月を編集可能にする」を押した月（端末内・その場限り）
+let SF_ARCHIVE_PENDING = {};  // { 'YYYY-MM': Promise } 読み込みの決着を待つため（SF-MONTHCSV-20261215）
 function sfArchiveYm(dateStr) { return String(dateStr || '').slice(0, 7); }
 function sfArchiveIsPast(dateStr) {
   const w = String(window.SF_WINDOW_START || '');
@@ -1460,7 +1466,7 @@ function sfArchiveEnsure(dateStr) {
   SF_ARCHIVE_STATE[ym] = 'loading';
   window.__sfArchiveFetchCount = (window.__sfArchiveFetchCount || 0) + 1;
   sfArchiveRenderBand();
-  window.fbFetchArchive(ym).then(rows => {
+  SF_ARCHIVE_PENDING[ym] = window.fbFetchArchive(ym).then(rows => {   /* SF-MONTHCSV-20261215 : CSV が読み終わりを待てるように控える */
     /* 窓内の日付が混ざっていても捨てる（それは写しにある）。SF_MIRROR には決して入れない */
     SF_ARCHIVE[ym] = (rows || []).filter(r => r && r.id != null && sfArchiveIsPast(r.date));
     SF_ARCHIVE_STATE[ym] = 'loaded';
@@ -3697,6 +3703,138 @@ function renderCalendar() {
         + '<button type="button" onclick="sfArchiveLoadMonth(\'' + _arcYm + '\')">この月を読み込む</button>'; }
     }
   }
+}
+/* ============================================================
+   SF-MONTHCSV-20261215 : 月の預かり表 CSV（カレンダーで表示中の月・読み取りだけ）
+   目的：シフトとの差異確認。一時預かり（temp / woodstock / janis）の園児数を
+   日付×30分枠（7:00〜20:00）・年齢別に数えて CSV にする。
+   - 元データは sfLoad()（写し＋読み込み済みアーカイブ）。当園・当月・一時預かり系・キャンセル除く。
+     早朝・延長（ext_am / ext_pm）は含めない（COUNTED_ZONES と同じ）
+   - 枠に一部でもかかれば 1 人（countReservations の重なり判定と同じ：終了 > 枠開始 かつ 開始 < 枠終了）
+   - 年齢区分は 0 / 1 / 2 / 3歳〜（normAge）。その日の実年齢＝生年月（birthY/birthM）があれば予約日の月齢、
+     無い古い予約は保存された age/months（totalMonths）。1人は1区分にだけ数える
+     （定員チップの「18ヶ月以下は 0・1 両枠を消費」は定員の減らし方であって人数ではないので使わない）
+   - 窓より前の月は SF-ARCHIVE-BOARD-20260930 の getDocs（1回・キャッシュ）で読む。SF_MIRROR には混ぜない
+   - BOM 付き UTF-8・CRLF（Excel でそのまま開ける）。ファイル名は 預かり表_<園>_<YYYY-MM>.csv
+   - Firestore への書き込みは一切しない
+   ============================================================ */
+var SF_MONTHCSV_STEP = 30;                                     // 30分枠
+var SF_MONTHCSV_WD = ['日', '月', '火', '水', '木', '金', '土'];
+var SF_MONTHCSV_LABEL = 'この月の預かり表 CSV';
+function sfMonthCsvYm() { return calViewYear + '-' + String(calViewMonth + 1).padStart(2, '0'); }
+function sfMonthCsvMin(t) {
+  var p = String(t || '').split(':');
+  if (p.length < 2) return NaN;
+  var n = parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
+  return isNaN(n) ? NaN : n;
+}
+/* その日の年齢区分 '0'/'1'/'2'/'3'。分からなければ null */
+function sfMonthCsvAgeKey(r, date) {
+  var months = null;
+  if (r.birthY && r.birthM) {
+    var y = parseInt(String(date).slice(0, 4), 10), m = parseInt(String(date).slice(5, 7), 10);
+    months = (y - Number(r.birthY)) * 12 + (m - Number(r.birthM));   // ageMonthsFromYM と同じ年月差（基準日だけ予約日）
+    if (months < 0) months = 0;
+  } else {
+    months = totalMonths(r.age, r.months);
+  }
+  if (months == null || isNaN(months)) return null;
+  return normAge(Math.floor(months / 12));
+}
+/* 対象の予約：当園・当月・一時預かり系（COUNTED_ZONES）・キャンセル除く・時間あり */
+function sfMonthCsvRecords(ym, garden) {
+  var g = normGarden(garden);
+  return sfLoad().filter(function (r) {
+    return r && !r.cancelled && COUNTED_ZONES.has(r.salon) && normGarden(r.gardenId) === g
+      && typeof r.date === 'string' && r.date.slice(0, 7) === ym && r.start && r.end;
+  });
+}
+/* CSV 本文を組み立てる。{ text, count } */
+function sfMonthCsvBuild(ym, garden) {
+  var y = parseInt(ym.slice(0, 4), 10), m = parseInt(ym.slice(5, 7), 10);
+  var dim = new Date(y, m, 0).getDate();
+  var recs = sfMonthCsvRecords(ym, garden);
+  var byDate = {};
+  recs.forEach(function (r) { (byDate[r.date] = byDate[r.date] || []).push(r); });
+  var lines = [['日付', '曜日', '時間帯', '0歳', '1歳', '2歳', '3歳〜', '合計', 'うちサロン経由'].join(',')];
+  var daily = [];
+  for (var d = 1; d <= dim; d++) {
+    var ds = ym + '-' + String(d).padStart(2, '0');
+    var wd = SF_MONTHCSV_WD[new Date(y, m - 1, d).getDay()];
+    var rows = byDate[ds] || [];
+    for (var t = START_HOUR * 60; t < END_HOUR * 60; t += SF_MONTHCSV_STEP) {
+      var s0 = t, e0 = t + SF_MONTHCSV_STEP;
+      var c = { '0': 0, '1': 0, '2': 0, '3': 0 }, total = 0, salon = 0;
+      rows.forEach(function (r) {
+        if (!(e0 > sfMonthCsvMin(r.start) && s0 < sfMonthCsvMin(r.end))) return;   // 一部でもかかれば数える
+        total++;
+        if (r.salon === 'woodstock' || r.salon === 'janis') salon++;
+        var k = sfMonthCsvAgeKey(r, ds);
+        if (k != null) c[k]++;
+      });
+      lines.push([ds, wd, minToTime(s0) + '-' + minToTime(e0), c['0'], c['1'], c['2'], c['3'], total, salon].join(','));
+    }
+    /* 日別：延べ人数＝その日の予約件数、最大同時人数＝重なりの最大（どれかの開始時刻で必ず起きる） */
+    var peak = 0;
+    rows.forEach(function (p) {
+      var tp = sfMonthCsvMin(p.start), n = 0;
+      rows.forEach(function (q) { if (tp >= sfMonthCsvMin(q.start) && tp < sfMonthCsvMin(q.end)) n++; });
+      if (n > peak) peak = n;
+    });
+    daily.push([ds, wd, rows.length, peak].join(','));
+  }
+  lines.push('');
+  lines.push('日別合計');
+  lines.push(['日付', '曜日', '延べ人数', '最大同時人数'].join(','));
+  Array.prototype.push.apply(lines, daily);
+  return { text: lines.join('\r\n') + '\r\n', count: recs.length };
+}
+function sfMonthCsvGardenShort(g) { return String(gardenName(g) || '').replace(/園$/, '') || String(normGarden(g)); }
+/* その月の予約が手元に揃うのを待つ。'live'（窓内＝写し）/ 'loaded' / 'error' / 'notready' */
+function sfMonthCsvEnsure(ym) {
+  var first = ym + '-01';
+  if (!sfArchiveIsPast(first)) return Promise.resolve('live');
+  if (SF_ARCHIVE_STATE[ym] === 'loaded') return Promise.resolve('loaded');
+  if (typeof window.fbFetchArchive !== 'function') return Promise.resolve('notready');
+  if (SF_ARCHIVE_STATE[ym] === 'error') delete SF_ARCHIVE_STATE[ym];
+  sfArchiveEnsure(first);                       // 未読込なら1回だけ読む（読み込み中なら何もしない）
+  var p = SF_ARCHIVE_PENDING[ym];
+  var done = function () { return SF_ARCHIVE_STATE[ym] === 'loaded' ? 'loaded' : 'error'; };
+  return p ? p.then(done, done) : Promise.resolve(done());
+}
+/* ボタン：読み込み → 組み立て → ダウンロード。戻り値 { name, text, count }（失敗は null） */
+async function sfMonthCsvDownload() {
+  var btn = document.getElementById('calMonthCsvBtn');
+  var ym = sfMonthCsvYm();
+  var say = function (m) { if (typeof sfAlert === 'function') sfAlert(m); else alert(m); };
+  if (!window.SF_WINDOW_START) { say('予約の読み込みがまだ始まっていません。少し待ってからもう一度お試しください。'); return null; }
+  if (btn) { btn.disabled = true; btn.textContent = '読み込んでいます…'; }
+  try {
+    var st = await sfMonthCsvEnsure(ym);
+    if (st === 'notready') { say('予約の読み込みがまだ始まっていません。少し待ってからもう一度お試しください。'); return null; }
+    if (st === 'error') { say('この月の予約を読み込めませんでした。電波を確かめて、もう一度お試しください。'); return null; }
+    var built = sfMonthCsvBuild(ym, CURRENT_GARDEN);
+    var name = '預かり表_' + sfMonthCsvGardenShort(CURRENT_GARDEN) + '_' + ym + '.csv';
+    sfMonthCsvSave(built.text, name);
+    if (typeof showNotify === 'function') showNotify(ym.replace('-', '年') + '月 ・ ' + gardenName(CURRENT_GARDEN) + ' ・ 予約 ' + built.count + ' 件から作りました。', '✓ 預かり表 CSV');
+    return { name: name, text: built.text, count: built.count };
+  } catch (e) {
+    console.error('[SF-MONTHCSV-20261215] failed', e);
+    say('CSV を作れませんでした。もう一度お試しください。');
+    return null;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = SF_MONTHCSV_LABEL; }
+  }
+}
+/* BOM 付き UTF-8 で保存（Excel が文字コードを取り違えないように） */
+function sfMonthCsvSave(text, filename) {
+  var blob = new Blob(['\uFEFF' + text], { type: 'text/csv;charset=utf-8' });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = filename; a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function () { try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch (e) {} }, 1500);
 }
 function calPickDay(d) {
   const sel = new Date(calViewYear, calViewMonth, d);

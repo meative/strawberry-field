@@ -807,6 +807,17 @@ B：cancelled に reserved・no-show は効かず done は通る／取り消し�
 当日・前日の窓では拾えなかった可能性がある。延長で19時を過ぎたら**その日のうちにボードの終了時刻を直す**運用が前提。窓を広げるなら `SF_EXTUNPAID_DAYS`。
 パッチは `apps/sf_extunpaid_20261202.py`。検証は `tests/playwright/test_extunpaid.js`（18項目）＋既存19本 ALL PASS。**実機確認は未了**。
 
+### 2026-12-15 に入った機能（SF-MONTHCSV：月の預かり表 CSV）
+
+| マーカー | 内容 | 対象 |
+|---|---|---|
+| `SF-MONTHCSV-20261215` | カレンダー（月選択）の下に**「この月の預かり表 CSV」**ボタン（`#calMonthCsvBtn` → `sfMonthCsvDownload()`）。シフトとの差異確認のため、**一時預かり（salon が temp / woodstock / janis＝`COUNTED_ZONES`）**の園児数を **日付×30分枠（7:00〜20:00）・年齢別**で月単位に出す。列：日付, 曜日, 時間帯, 0歳, 1歳, 2歳, 3歳〜, 合計, うちサロン経由（woodstock / janis）。末尾に「日別合計」ブロック（日付, 曜日, 延べ人数, 最大同時人数）。元データは `sfLoad()`（写し＋アーカイブ）で当園・当月・キャンセル除く、早朝・延長（ext_am / ext_pm）は含めない。**枠に一部でもかかれば1人**（`countReservations` と同じ重なり判定）。**年齢はその日の実年齢**：生年月（birthY / birthM）があれば予約日の月齢（`ageMonthsFromYM` と同じ年月差）、無い古い予約は保存された age / months（`totalMonths`）。1人は1区分にだけ数える（定員チップの「18ヶ月以下は 0・1 両枠を消費」は定員の減らし方なので使わない）。年齢不明は合計のみ。窓より前の月は既存の `sfArchiveEnsure`（SF-ARCHIVE-BOARD）で **getDocs 1回・キャッシュ**（読み終わりは新設の `SF_ARCHIVE_PENDING[ym]` で待つ。SF_MIRROR には混ぜない）。BOM 付き UTF-8・CRLF、ファイル名 `預かり表_<園名（末尾の園を除く）>_<YYYY-MM>.csv`。**読み取りだけ・書き込みなし** | board 5本 |
+
+パッチは `apps/sf_monthcsv_20261215.py`（5本×5編集・アンカー一意検証・node --check）。検証は `tests/playwright/test_monthcsv.js`
+（5本×28＝140項目：3日分の種まき→該当セル／キャンセル・早朝延長・他園の除外／実年齢（保存 0歳11ヶ月でも当日 12ヶ月なら 1歳）／
+一部重なりで1人／日別合計／BOM・CRLF・ファイル名／窓外の月は getDocs 1回・2回目はキャッシュ／読み込み失敗は案内だけ・復旧後に読める／
+書き込みゼロ・JSエラー0）＋既存20本 ALL PASS。本番確認は `tests/prod/smoke_board_readonly.mjs`。**実機確認（iPad でのダウンロード先）は未了**。
+
 ## 10. 作業の進め方（このプロジェクトの約束事）
 
 - **1ステップずつ**：バックアップ → 編集 → 構文チェック → **ユーザーの実機ブラウザ確認** → コミット
