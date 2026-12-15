@@ -814,7 +814,7 @@ B：cancelled に reserved・no-show は効かず done は通る／取り消し�
 | `SF-MONTHCSV-20261215` | カレンダー（月選択）の下に**「この月の預かり表 CSV」**ボタン（`#calMonthCsvBtn` → `sfMonthCsvDownload()`）。シフトとの差異確認のため、**一時預かり（salon が temp / woodstock / janis＝`COUNTED_ZONES`）**の園児数を **日付×30分枠（7:00〜20:00）・年齢別**で月単位に出す。列：日付, 曜日, 時間帯, 0歳, 1歳, 2歳, 3歳〜, 合計, うちサロン経由（woodstock / janis）。末尾に「日別合計」ブロック（日付, 曜日, 延べ人数, 最大同時人数）。元データは `sfLoad()`（写し＋アーカイブ）で当園・当月・キャンセル除く、早朝・延長（ext_am / ext_pm）は含めない。**枠に一部でもかかれば1人**（`countReservations` と同じ重なり判定）。**年齢はその日の実年齢**：生年月（birthY / birthM）があれば予約日の月齢（`ageMonthsFromYM` と同じ年月差）、無い古い予約は保存された age / months（`totalMonths`）。1人は1区分にだけ数える（定員チップの「18ヶ月以下は 0・1 両枠を消費」は定員の減らし方なので使わない）。年齢不明は合計のみ。窓より前の月は既存の `sfArchiveEnsure`（SF-ARCHIVE-BOARD）で **getDocs 1回・キャッシュ**（読み終わりは新設の `SF_ARCHIVE_PENDING[ym]` で待つ。SF_MIRROR には混ぜない）。BOM 付き UTF-8・CRLF、ファイル名 `預かり表_<園名（末尾の園を除く）>_<YYYY-MM>.csv`。**読み取りだけ・書き込みなし** | board 5本 |
 
 パッチは `apps/sf_monthcsv_20261215.py`（5本×5編集・アンカー一意検証・node --check）。検証は `tests/playwright/test_monthcsv.js`
-（MONTHCSV2 後は 5本×31＝155項目：3日分の種まき→該当セル／キャンセル・早朝延長・他園の除外／実年齢（保存 0歳11ヶ月でも当日 12ヶ月なら 1歳）／
+（MONTHCSV2 後は 5本×31＝155項目、MONTHCSV3 後は 5本×35＝175項目：3日分の種まき→該当セル／キャンセル・早朝延長・他園の除外／実年齢（保存 0歳11ヶ月でも当日 12ヶ月なら 1歳）／
 一部重なりで1人／日別合計／BOM・CRLF・ファイル名／窓外の月は getDocs 1回・2回目はキャッシュ／読み込み失敗は案内だけ・復旧後に読める／
 書き込みゼロ・JSエラー0）＋既存20本 ALL PASS。本番確認は `tests/prod/smoke_board_readonly.mjs`。**実機確認（iPad でのダウンロード先）は未了**。
 
@@ -829,6 +829,16 @@ B：cancelled に reserved・no-show は効かず done は通る／取り消し�
 検証は `tests/playwright/test_monthcsv.js`（155項目・MONTHCSV2 の期待値に更新）と `tests/playwright/test_monthcsv_act.js`（28項目：3日分の来園記録の種まき→該当セル／
 内部生が年齢列・合計・うち自園／墓石の除外／お迎え未記録が 20:00 まで＋備考／見学会はどちらの「うち」にも入らない／他園・園切替／過去月を getDocs なしで／同期前は作らない／書き込みゼロ）
 ＋既存20本 ALL PASS。本番確認は `tests/prod/smoke_board_readonly.mjs` と新設の `tests/prod/smoke_timely_readonly.mjs`（書き込み遮断）。**実機確認は未了**。
+
+### 2026-12-15 に入った機能（SF-MONTHCSV3：預かり表 CSV の年齢列を 3歳／4歳／5歳〜 に分け、園児別ブロックを追加）
+
+| マーカー | 内容 | 対象 |
+|---|---|---|
+| `SF-MONTHCSV3-20261215` | 予約版（SF-MONTHCSV2）・実績版（SF-MONTHCSV-ACT）とも列を **日付, 曜日, 時間帯, 0歳, 1歳, 2歳, 3歳, 4歳, 5歳〜, 合計, うちサロン経由, うち自園（早朝/延長）** の12列に（5歳〜 は5歳以上すべて）。年齢はその日の実年齢（画面の「4歳3ヶ月」と同じ年月差の月齢。board は `sfMonthCsvMonths`、timely は `sfActCsvMonths`）。生年月の無い予約の保存 age '3' は 3歳の列で表記は「3歳〜」。**日別合計の後に「園児別」ブロック**（日付, 曜日, 氏名, 年齢（例 4歳3ヶ月）, 区分, 開始, 終了。日付→開始→氏名順。氏名は画面と同じ＝予約の name／来園記録の childName。区分は 一般／WOODSTOCK／JANIS（園別の表示名：白石は BUDDY BROWN／JANIS白石）／自園早朝／自園延長、実績版はさらに 見学会／体験券。実績版はお迎え未記録の終了に「（お迎え未記録）」を添え、「備考」はその後ろ）。氏名に , や " があれば CSV 引用。30分枠・BOM・ファイル名・窓の読み方は不変 | board 5本 + timely |
+
+パッチは `apps/sf_monthcsv3_20261215.py`（board 5本×5編集＋timely 6編集・アンカー一意検証・node --check）。検証は `tests/playwright/test_monthcsv.js`（5本×35＝175項目）と
+`tests/playwright/test_monthcsv_act.js`（29項目）：3歳・4歳・5歳〜 が別々の列に入る、園児別ブロックの行数・年齢表記・区分・お迎え未記録の添え書き、既存ケース不変＋既存20本 ALL PASS。
+本番確認は `tests/prod/smoke_board_readonly.mjs` / `smoke_timely_readonly.mjs`（書き込み遮断）。**実機確認は未了**。
 
 ## 10. 作業の進め方（このプロジェクトの約束事）
 

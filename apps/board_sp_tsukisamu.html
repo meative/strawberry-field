@@ -3698,19 +3698,45 @@ function sfMonthCsvMin(t) {
   var n = parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
   return isNaN(n) ? NaN : n;
 }
-/* その日の年齢区分 '0'/'1'/'2'/'3'。分からなければ null */
-function sfMonthCsvAgeKey(r, date) {
-  var months = null;
+/* その日の月齢。{ months, exact }（exact=false は保存の age '3' だけで正確な歳が分からない）。分からなければ null
+   SF-MONTHCSV3-20261215 : 年齢列を 0/1/2/3/4/5歳〜 に分けたので、歳の丸めはここではしない */
+function sfMonthCsvMonths(r, date) {
   var kb = (typeof kinderBirthOf === 'function') ? kinderBirthOf(r) : { birthY: r.birthY, birthM: r.birthM };   /* SF-MONTHCSV2-20261215 : 幼稚舎の予約は名簿の生年月でも実年齢を出す */
   if (kb && kb.birthY && kb.birthM) {
     var y = parseInt(String(date).slice(0, 4), 10), m = parseInt(String(date).slice(5, 7), 10);
-    months = (y - Number(kb.birthY)) * 12 + (m - Number(kb.birthM));   // ageMonthsFromYM と同じ年月差（基準日だけ予約日）
-    if (months < 0) months = 0;
-  } else {
-    months = totalMonths(r.age, r.months);
+    var months = (y - Number(kb.birthY)) * 12 + (m - Number(kb.birthM));   // ageMonthsFromYM と同じ年月差（基準日だけ予約日）＝画面の「4歳3ヶ月」と同じ
+    if (isNaN(months)) return null;
+    return { months: months < 0 ? 0 : months, exact: true };
   }
-  if (months == null || isNaN(months)) return null;
-  return normAge(Math.floor(months / 12));
+  var tm = totalMonths(r.age, r.months);
+  if (tm == null || isNaN(tm)) return null;
+  return { months: tm, exact: String(r.age) !== '3' };
+}
+/* その日の年齢区分 '0'〜'5'（'5' = 5歳以上）。分からなければ null */
+function sfMonthCsvAgeKey(r, date) {
+  var o = sfMonthCsvMonths(r, date);
+  if (!o) return null;
+  return String(Math.min(Math.floor(o.months / 12), 5));
+}
+/* 園児別ブロックの年齢表記（例 4歳3ヶ月）。保存の age '3' だけの予約は「3歳〜」、分からなければ空 */
+function sfMonthCsvAgeLabel(r, date) {
+  var o = sfMonthCsvMonths(r, date);
+  if (!o) return '';
+  if (!o.exact) return '3歳〜';
+  return Math.floor(o.months / 12) + '歳' + (o.months % 12) + 'ヶ月';
+}
+/* 園児別ブロックの区分（画面の表示名。白石は BUDDY BROWN / JANIS白石） */
+function sfMonthCsvZoneLabel(salon) {
+  if (salon === 'temp') return '一般';
+  if (salon === 'ext_am') return '自園早朝';
+  if (salon === 'ext_pm') return '自園延長';
+  if (salon === 'woodstock' || salon === 'janis') { try { return zoneEn(salon); } catch (e) { return String(salon).toUpperCase(); } }
+  return String(salon || '');
+}
+/* CSV の1セル（氏名に , や " があっても壊れないように） */
+function sfMonthCsvCell(s) {
+  s = String(s == null ? '' : s);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 /* 対象の予約：当園・当月・一時預かり系（COUNTED_ZONES）・キャンセル除く・時間あり */
 function sfMonthCsvRecords(ym, garden) {
@@ -3727,7 +3753,8 @@ function sfMonthCsvBuild(ym, garden) {
   var recs = sfMonthCsvRecords(ym, garden);
   var byDate = {};
   recs.forEach(function (r) { (byDate[r.date] = byDate[r.date] || []).push(r); });
-  var lines = [['日付', '曜日', '時間帯', '0歳', '1歳', '2歳', '3歳〜', '合計', 'うちサロン経由', 'うち自園（早朝/延長）'].join(',')];   /* SF-MONTHCSV2-20261215 */
+  var lines = [['日付', '曜日', '時間帯', '0歳', '1歳', '2歳', '3歳', '4歳', '5歳〜', '合計', 'うちサロン経由', 'うち自園（早朝/延長）'].join(',')];   /* SF-MONTHCSV2 / SF-MONTHCSV3-20261215 */
+  var kids = [];   /* SF-MONTHCSV3-20261215 : 園児別ブロック */
   var daily = [];
   for (var d = 1; d <= dim; d++) {
     var ds = ym + '-' + String(d).padStart(2, '0');
@@ -3735,7 +3762,7 @@ function sfMonthCsvBuild(ym, garden) {
     var rows = byDate[ds] || [];
     for (var t = START_HOUR * 60; t < END_HOUR * 60; t += SF_MONTHCSV_STEP) {
       var s0 = t, e0 = t + SF_MONTHCSV_STEP;
-      var c = { '0': 0, '1': 0, '2': 0, '3': 0 }, total = 0, salon = 0, own = 0;   /* SF-MONTHCSV2-20261215 : own = 自園生徒（早朝/延長） */
+      var c = { '0': 0, '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 }, total = 0, salon = 0, own = 0;   /* SF-MONTHCSV2 : own = 自園生徒（早朝/延長）／ SF-MONTHCSV3 : 3・4・5歳〜 */
       rows.forEach(function (r) {
         if (!(e0 > sfMonthCsvMin(r.start) && s0 < sfMonthCsvMin(r.end))) return;   // 一部でもかかれば数える
         total++;
@@ -3744,8 +3771,13 @@ function sfMonthCsvBuild(ym, garden) {
         var k = sfMonthCsvAgeKey(r, ds);
         if (k != null) c[k]++;
       });
-      lines.push([ds, wd, minToTime(s0) + '-' + minToTime(e0), c['0'], c['1'], c['2'], c['3'], total, salon, own].join(','));
+      lines.push([ds, wd, minToTime(s0) + '-' + minToTime(e0), c['0'], c['1'], c['2'], c['3'], c['4'], c['5'], total, salon, own].join(','));
     }
+    /* SF-MONTHCSV3-20261215 : 園児別（開始時刻 → 氏名の順） */
+    rows.slice().sort(function (a, b) { return String(a.start).localeCompare(String(b.start)) || String(a.name || '').localeCompare(String(b.name || ''), 'ja'); })
+      .forEach(function (r) {
+        kids.push([ds, wd, sfMonthCsvCell(r.name), sfMonthCsvAgeLabel(r, ds), sfMonthCsvCell(sfMonthCsvZoneLabel(r.salon)), r.start, r.end].join(','));
+      });
     /* 日別：延べ人数＝その日の予約件数、最大同時人数＝重なりの最大（どれかの開始時刻で必ず起きる） */
     var peak = 0;
     rows.forEach(function (p) {
@@ -3759,6 +3791,11 @@ function sfMonthCsvBuild(ym, garden) {
   lines.push('日別合計');
   lines.push(['日付', '曜日', '延べ人数', '最大同時人数'].join(','));
   Array.prototype.push.apply(lines, daily);
+  /* SF-MONTHCSV3-20261215 : 園児別ブロック（個別に確認できるように） */
+  lines.push('');
+  lines.push('園児別');
+  lines.push(['日付', '曜日', '氏名', '年齢', '区分', '開始', '終了'].join(','));
+  Array.prototype.push.apply(lines, kids);
   return { text: lines.join('\r\n') + '\r\n', count: recs.length };
 }
 function sfMonthCsvGardenShort(g) { return String(gardenName(g) || '').replace(/園$/, '') || String(normGarden(g)); }
