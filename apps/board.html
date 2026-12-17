@@ -308,7 +308,8 @@ body {
     .cap-band-spacer { border-left-color: transparent !important; cursor: default !important; pointer-events: none; }
     .cap-block-band { position: absolute; top: 3px; bottom: 3px; border-radius: 5px; display: flex; align-items: center; justify-content: center; font-family: var(--serif-jp); font-size: 11px; font-weight: 600; overflow: hidden; white-space: nowrap; box-sizing: border-box; }
     .cap-block-band.block-full { background: rgba(214,90,90,0.16); border: 1px solid rgba(214,90,90,0.55); color: #b14a4a; }
-    .cap-block-band.block-limit { background: rgba(214,176,70,0.18); border: 1px solid rgba(214,176,70,0.6); color: #a4801f; }
+    /* SF-BLOCKCOLOR-20261217 : 人数を減らす制限は白地に赤い枠（ゴールドだと WOODSTOCK の予約と見分けにくい。赤系のまま、塗りの「受付不可」より軽い制限と読めるようにした） */
+    .cap-block-band.block-limit { background: #fff; border: 1.5px solid #c9533f; color: #b14a4a; }
 
 .slot {
   flex: 1; min-width: 26px; border-left: 1px dashed var(--line-soft);
@@ -1155,6 +1156,9 @@ input, textarea, select { -webkit-user-select: text !important; user-select: tex
       <button class="cap-save" onclick="saveCapSettings()">保存</button>
     </div>
     <button class="cap-daily-link" onclick="openCapDaily()">▸ 特定日の設定（定員・時間帯制限）を開く</button>
+    <!-- SF-CAPIMPORT-20261217 : 一時預かり受入枠ツールの「予約ボード用ファイル」を読み、日別定員をまとめて設定 -->
+    <button class="cap-daily-link" onclick="capImportPick()">▸ 一時預かり受入枠ファイルを取り込む（日別定員をまとめて設定）</button>
+    <input type="file" id="capImportInput" accept=".json,application/json" style="display:none" onchange="capImportRead(this)">
   </div>
 </div>
 
@@ -1772,6 +1776,7 @@ function capDeleteDaily(date) { if (window.fbCapDelete) window.fbCapDelete(date)
 // onSnapshot（module側）から呼ばれる：定員マップを丸ごと置換し、ボード再描画（Phase 3の残数表示で使う）
 window.capApplySnapshot = function(map) {
   CAP_MIRROR = (map && typeof map === 'object') ? map : {};
+  window.__sfCapSeen = true;   /* SF-CAPIMPORT-20261217 : 定員を一度受信した（取り込みはこれが立ってから） */
   if (typeof renderBoard === 'function') renderBoard();
   // 日別例外エディタを開いている間はカレンダーのドットも同期（リモート変更反映）
   const _ov = document.getElementById('capDailyOverlay');
@@ -1794,6 +1799,12 @@ function capBlockTimeOptions(selected) {
       opts += '<option value="' + t + '"' + sel + '>' + t + '</option>';
     }
   }
+  /* SF-CAPIMPORT-20261217 : 選択肢に無い時刻（受入枠ファイルで入った 07:00 など）は足して保つ。
+     足さないと、この画面で保存し直したときに先頭の 09:30 に化けてしまう。 */
+  if (selected && /^\d{2}:\d{2}$/.test(selected) && opts.indexOf('value="' + selected + '"') < 0) {
+    var _extra = '<option value="' + selected + '" selected>' + selected + '</option>';
+    opts = (selected < '09:30') ? _extra + opts : opts + _extra;
+  }
   return opts;
 }
 
@@ -1804,6 +1815,7 @@ function capBlockAdd(val, listId) {
   if (!list) return;
   var row = document.createElement('div');
   row.className = 'cap-block-row';
+  if (val.label) row.setAttribute('data-label', String(val.label));   /* SF-BLOCKLABEL-20261217 : 名前を保つ */
   row.style.cssText = 'display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px; padding:8px; background:var(--white); border:1px solid var(--line); border-radius:8px;';
 
   var labels = ['0歳', '1歳', '2歳', '3歳〜'];
@@ -1820,6 +1832,7 @@ function capBlockAdd(val, listId) {
   var limitVal = (val.limit != null) ? val.limit : '';
 
   row.innerHTML =
+    (val.label ? '<span style="flex-basis:100%; font-family:var(--serif-jp); font-size:12px; color:#B23E4C; font-weight:600;">' + escapeHtml(String(val.label)) + '</span>' : '') +   /* SF-BLOCKLABEL-20261217 */
     '<select class="cb-from" style="' + selStyle + '">' + capBlockTimeOptions(val.from || '11:00') + '</select>' +
     '<span style="color:var(--ink-soft);">〜</span>' +
     '<select class="cb-to" style="' + selStyle + '">' + capBlockTimeOptions(val.to || '12:00') + '</select>' +
@@ -2019,7 +2032,8 @@ function saveCapDaily() {
     var _limitN = (_limitRaw === '') ? 0 : parseInt(_limitRaw, 10);
     if (isNaN(_limitN) || _limitN < 0) { sfAlert('この日の時間帯制限の' + _no + '行目：定員は0以上の数値を入力してください。'); return; }
     _ages.sort(function(a, b){ return a - b; });
-    _dBlocks.push({ from: _fromV, to: _toV, ages: _ages, limit: _limitN });
+    var _lbl = _row.getAttribute('data-label');   /* SF-BLOCKLABEL-20261217 : 保存し直しても名前を落とさない */
+    _dBlocks.push(_lbl ? { from: _fromV, to: _toV, ages: _ages, limit: _limitN, label: _lbl } : { from: _fromV, to: _toV, ages: _ages, limit: _limitN });
   }
   if (_dBlocks.length > 0) gObj._blocks = _dBlocks;
   if (Object.keys(gObj).length > 0) day[CURRENT_GARDEN] = gObj;
@@ -2040,6 +2054,88 @@ function clearCapDaily() {
   closeCapDaily();
   if (typeof showNotify === 'function') showNotify(`${gardenName(CURRENT_GARDEN)} ${capDailyDate} の日別例外を削除しました（基本設定に戻ります）。`, '✓ 日別例外を削除');
   renderCapCalendar();
+}
+
+/* SF-CAPIMPORT-20261217 : 一時預かり受入枠ファイルの取り込み。
+   「一時預かり 受入枠」ツール（シフト＋登園予定表から、保育士の配置基準と園の定員で計算）が書き出す
+   予約ボード用ファイル（JSON）を読み、ファイルにある日の「同時に何名まで」（年齢別）と
+   「この日だけの時間帯制限」を、この画面の園（CURRENT_GARDEN）の日別設定にまとめて入れる。
+   従来は1日ずつ日別設定画面で手入力していた。
+   ・書くのはファイルにある日付の、この園の分だけ。他園の例外・ファイルに無い日は触らない
+     （capGetDaily で全園分を読み、この園のキーだけ差し替える。saveCapDaily と同じ形）
+   ・ファイルの園とこの画面の園が違えば取り込まない
+   ・定員（sf_capacity）を受信する前は取り込まない（空の写しを土台にすると他園の例外を消すため）
+   ・その日にすでにこの園の日別設定があれば、取り込んだ内容で置き換わる（確認画面で日数を出す） */
+function capImportPick() {
+  var el = document.getElementById('capImportInput');
+  if (el) { el.value = ''; el.click(); }
+}
+function capImportParse(obj) {
+  if (!obj || obj.type !== 'sf-ichiji-capacity' || !obj.days || typeof obj.days !== 'object') {
+    throw new Error('一時預かり受入枠ツールの「予約ボード用ファイル」ではありません。');
+  }
+  var out = [];
+  Object.keys(obj.days).sort().forEach(function (date) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    var src = obj.days[date] || {}, g = {};
+    CAP_AGES.forEach(function (a) { var n = parseInt(src[a], 10); if (!isNaN(n) && n >= 0) g[a] = n; });
+    if (Array.isArray(src._blocks)) {
+      var bl = [];
+      src._blocks.forEach(function (b) {
+        if (!b || !/^\d{2}:\d{2}$/.test(b.from) || !/^\d{2}:\d{2}$/.test(b.to) || b.from >= b.to) return;
+        var ages = (Array.isArray(b.ages) ? b.ages : []).map(function (x) { return parseInt(x, 10); })
+          .filter(function (x) { return x >= 0 && x <= 3; });
+        var lim = parseInt(b.limit, 10);
+        if (!ages.length || isNaN(lim) || lim < 0) return;
+        ages.sort(function (x, y) { return x - y; });
+        var _bk = { from: b.from, to: b.to, ages: ages, limit: lim };
+        if (typeof b.label === 'string' && b.label.trim()) _bk.label = b.label.trim().slice(0, 40);   /* SF-BLOCKLABEL-20261217 */
+        bl.push(_bk);
+      });
+      if (bl.length) g._blocks = bl;
+    }
+    if (Object.keys(g).length) out.push({ date: date, g: g });
+  });
+  return out;
+}
+async function capImportRead(input) {
+  var f = input && input.files && input.files[0];
+  if (!f) return;
+  var say = function (m) { if (typeof sfAlert === 'function') return sfAlert(m); alert(m); };
+  if (!window.__sfCapSeen) { say('定員の設定をクラウドから読み込み中です。少し待ってから、もう一度お試しください。'); return; }
+  var obj, rows;
+  try { obj = JSON.parse(await f.text()); rows = capImportParse(obj); }
+  catch (e) { say('ファイルを読めませんでした。\n' + (e && e.message ? e.message : e)); return; }
+  if (!obj.garden || obj.garden !== CURRENT_GARDEN) {
+    say('このファイルは「' + (obj.gardenName || obj.garden || '園の指定なし') + '」の分です。\nいま開いているのは ' + gardenName(CURRENT_GARDEN) + ' のボードなので、取り込みませんでした。');
+    return;
+  }
+  if (!rows.length) { say('ファイルに取り込める日がありませんでした。'); return; }
+  var md = function (d) { var p = d.split('-'); return Number(p[1]) + '/' + Number(p[2]); };
+  var lab = ['0歳', '1歳', '2歳', '3歳〜'];
+  var range = CAP_AGES.map(function (a, i) {
+    var v = rows.map(function (r) { return r.g[a]; }).filter(function (x) { return x != null; });
+    if (!v.length) return '';
+    var lo = Math.min.apply(null, v), hi = Math.max.apply(null, v);
+    return '　' + lab[i] + '：' + (lo === hi ? lo : lo + '〜' + hi) + '名';
+  }).filter(Boolean).join('\n');
+  var nBlk = rows.filter(function (r) { return r.g._blocks; }).length;
+  var zero = rows.filter(function (r) { return CAP_AGES.every(function (a) { return r.g[a] === 0; }); }).map(function (r) { return md(r.date); });
+  var over = rows.filter(function (r) { var d = capGetDaily(r.date); return d && d[CURRENT_GARDEN]; }).map(function (r) { return md(r.date); });
+  var msg = gardenName(CURRENT_GARDEN) + ' の ' + md(rows[0].date) + '〜' + md(rows[rows.length - 1].date) + '（' + rows.length + '日分）の日別定員を設定します。\n\n'
+    + '同時に何名まで\n' + range
+    + (nBlk ? '\n\n時間帯の制限がある日：' + nBlk + '日' : '')
+    + (zero.length ? '\n受け入れなし（全年齢0名）：' + zero.join('・') : '')
+    + (over.length ? '\n\nすでに日別設定がある ' + over.length + '日（' + over.slice(0, 8).join('・') + (over.length > 8 ? ' ほか' : '') + '）は、この内容で置き換わります。' : '');
+  var ok = (typeof sfConfirm === 'function') ? await sfConfirm(msg, { okText: rows.length + '日分を設定する', title: '受入枠ファイルの取り込み' }) : confirm(msg);
+  if (ok !== true) return;
+  rows.forEach(function (r) {
+    var day = capGetDaily(r.date);        // 全園分を読む（他園を消さない）
+    day[CURRENT_GARDEN] = r.g;            // この園の分だけ置き換え
+    capSaveDaily(r.date, day);
+  });
+  if (typeof closeCapSettings === 'function') closeCapSettings();
+  if (typeof showNotify === 'function') showNotify(gardenName(CURRENT_GARDEN) + ' の ' + rows.length + '日分の日別定員を設定しました。「特定日の設定」のカレンダーで確かめられます。', '✓ 受入枠を取り込みました');
 }
 
 // ===== 日別例外エディタ内カレンダー（capDailyOverlay 専用。capDailyDate を独立操作） =====
@@ -2406,6 +2502,9 @@ function renderCapBlockBand() {
   if (merged.length === 0) return '';
   var N = SLOTS.length;
   var bands = '';
+  /* SF-BLOCKSTACK-20261217 : 時間が重なる帯は段を分けて並べる（同じ高さに重ねると文字が潰れて読めないため） */
+  var SF_BLK_ROW = 24, rowEnds = [];
+  merged.sort(function(x, y) { return slotIndex(x.b && x.b.from) - slotIndex(y.b && y.b.from); });
   merged.forEach(function(item) {
     var b = item.b;
     if (!b) return;
@@ -2413,6 +2512,11 @@ function renderCapBlockBand() {
     if (si < 0) return;
     var endIdx = (ei < 0) ? N : ei;
     if (endIdx <= si) return;
+    /* 30分以下の短い帯は文字が入りきらないので最低64pxで描く。その分も段分けで重ならないように数える */
+    var narrow = (endIdx - si) <= 2;
+    var row = 0;
+    while (row < rowEnds.length && rowEnds[row] > si) row++;
+    rowEnds[row] = narrow ? Math.max(endIdx, si + 3) : endIdx;
     var left = (si / N) * 100;
     var width = ((endIdx - si) / N) * 100;
     var lim = Number(b.limit);
@@ -2423,11 +2527,15 @@ function renderCapBlockBand() {
     var label = ages ? (ages + '歳') : '';
     if (!isFull) label += ' 定員' + lim;
     if (item.daily) label = '◆' + label;
+    /* SF-BLOCKLABEL-20261217 : 名前つきの制限（指導案の散歩・行事など）は、名前と「受付不可」を先に出す */
+    if (b.label) label = (item.daily ? '◆' : '') + String(b.label) + (isFull ? '・受付不可' : ' 定員' + lim) + (ages ? '（' + ages + '歳）' : '');
+    /* SF-BLOCKSTACK-20261217 : 名前の無い帯は「0歳 不可」「1・2歳 1名」の書き方にそろえる（短い帯にも入る長さ。全文は title で見られる） */
+    if (!b.label) label = (item.daily && !narrow ? '◆' : '') + (ages ? ages + '歳 ' : '') + (isFull ? '不可' : lim + '名');
     var tip = (item.daily ? 'この日限定 ' : '') + b.from + '〜' + b.to + ' / ' + label;
-    bands += '<div class="cap-block-band ' + cls + '" style="left:' + left + '%; width:calc(' + width + '% - 4px); margin-left:2px;" title="' + escapeHtml(tip) + '">' + escapeHtml(label) + '</div>';
+    bands += '<div class="cap-block-band ' + cls + '" style="top:' + (3 + row * SF_BLK_ROW) + 'px; bottom:auto; height:' + (SF_BLK_ROW - 4) + 'px; left:' + left + '%;' + (narrow ? ' font-size:10px; z-index:1;' : '') + ' width:' + (narrow ? 'max(64px, calc(' + width + '% - 4px))' : 'calc(' + width + '% - 4px)') + '; margin-left:2px;" title="' + escapeHtml(tip) + '">' + escapeHtml(label) + '</div>';
   });
   if (!bands) return '';
-  return '<div class="cap-block-lane">'
+  return '<div class="cap-block-lane" style="min-height:' + Math.max(30, rowEnds.length * SF_BLK_ROW + 6) + 'px">'
        + '<div class="lane-head"><span class="en">Blocked</span><span class="jp">制限時間帯</span></div>'
        + '<div class="lane-track">'
        /* SF-CAPBAND-WIDTHFIX-20260722 : 予約レーンと同数の透明スロットを敷いて時間軸幅(=SLOTS数×min-width)を確保。
@@ -3322,6 +3430,7 @@ function sfCapFull(age, start, end, date, months) {
         var x = _bkPool[j];
         if (!x) continue;
         if (x.cancelled) continue;   /* SF-CANCELMARK-20260926 : キャンセル済みは数えない */
+        if (!COUNTED_ZONES.has(x.salon)) continue;   /* SF-BLOCKZONE-20261217 : 早朝・延長は時間帯制限にも数えない（定員の判定 countReservations と同じ母集団） */
         if ((x.date || boardDateStr()) !== date) continue;
         if (normGarden(x.gardenId) !== g) continue;
         if (consumedSlots(totalMonths(x.age, x.months)).indexOf(_slot) === -1) continue; /* この枠を消費しない既存予約は数えない（不明除外） */
